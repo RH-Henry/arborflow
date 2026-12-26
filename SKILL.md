@@ -1,6 +1,6 @@
 ---
 name: arborflow
-description: Organize scattered LLM skills into a hierarchical folder tree, compile a minimal AGENTS.md / CLAUDE.md / Cursor router that cuts context tokens, and author or execute 0-token Python-like .flow workflows with variables, loops, parallel calls, and human gates. Use when the user asks to organize skills, reduce AGENTS.md or CLAUDE.md bloat, create multi-step AI workflows, or run an ArborFlow pipeline.
+description: Organize scattered LLM skills into a hierarchical folder tree, automatically place and optimize newly installed or created skills via `arborflow add`, compile a minimal AGENTS.md / CLAUDE.md / Cursor router that cuts context tokens, and author or execute 0-token Python-like .flow workflows with variables, loops, parallel calls, and human gates. Use when the user asks to organize skills, install or add a new skill into the project, reduce AGENTS.md or CLAUDE.md bloat, create multi-step AI workflows, or run an ArborFlow pipeline.
 ---
 
 # ArborFlow — Skill Tree Organizer & 0-Token Workflow Runtime
@@ -14,6 +14,22 @@ python3 scripts/arborflow.py <command>
 # or, if installed via pip:
 arborflow <command>
 ```
+
+---
+
+## Automatic Rule: Whenever a New Skill Is Installed or Created
+
+Every time you install a skill from GitHub/local disk or author a new skill inside a project managed by ArborFlow:
+1. **Place it into the right domain branch** using `arborflow add`:
+   ```bash
+   python3 scripts/arborflow.py add <github-url-or-local-path> --into <domain/context> --root skills
+   ```
+   This automatically copies the skill into `skills/<domain/context>/<skill-name>/`, validates it (`check`), updates `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/arborflow.mdc` (`sync`), and reports the new context token savings.
+2. **If a skill was created manually**, always run `check` and `sync` right after:
+   ```bash
+   python3 scripts/arborflow.py check --root skills && python3 scripts/arborflow.py sync --root skills
+   ```
+3. **If it belongs to a multi-step pipeline**, wire it into the folder's `.flow` file (or create one).
 
 ---
 

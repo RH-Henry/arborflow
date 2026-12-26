@@ -172,6 +172,7 @@ The savings compound inside loops: in a flat 13-skill setup, an 8-turn retry loo
 
 ```bash
 arborflow init --root skills                                    # Scaffold a starter tree + demo .flow
+arborflow add <url-or-path> --into 3d/blender                   # Install a skill into a branch, lint & auto-sync
 arborflow check --root skills                                   # Static linter (CI-ready, exit 1 on errors)
 arborflow stats --root skills                                   # Measure flat vs tree token savings
 arborflow sync --root skills --targets agents,claude,cursor     # Update AGENTS.md, CLAUDE.md, Cursor safely

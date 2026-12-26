@@ -12,6 +12,7 @@ from arborflow import __version__
 from arborflow.adapters import build_adapter
 from arborflow.compiler import compute_token_report, sync_targets
 from arborflow.graph import render_ascii_tree, render_flow_mermaid
+from arborflow.installer import add_skill
 from arborflow.linter import lint_tree
 from arborflow.runtime import FlowRunner
 from arborflow.tree import scan_skill_tree
@@ -47,7 +48,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         always_file.write_text(
             "# Core Permanent Rules\n\n"
             "- Keep outputs concise, accurate, and directly actionable.\n"
-            "- Never invent file paths or APIs that were not verified.\n",
+            "- Never invent file paths or APIs that were not verified.\n"
+            "- Whenever a new skill is installed or created, place it under `skills/<domain>/` "
+            "via `arborflow add` (or manually) and run `arborflow check && arborflow sync` to keep the router optimized.\n",
             encoding="utf-8",
         )
 
@@ -209,6 +212,34 @@ def _infer_skills_root(flow_path: Path) -> Path:
     return flow_path.parent
 
 
+def cmd_add(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    project_root = Path(args.project).resolve() if args.project else root.parent
+    targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+    res = add_skill(
+        source=args.source,
+        skills_root=root,
+        into=args.into,
+        name=args.name,
+        project_root=project_root,
+        targets=targets,
+        do_sync=not args.no_sync,
+    )
+
+    print(f"Installed skill '{res.skill_name}' -> {res.installed_path}")
+    errors = [i for i in res.issues if i.severity == "error"]
+    warnings = [i for i in res.issues if i.severity == "warning"]
+    for issue in errors + warnings:
+        print(issue.format(base=root))
+    for path in res.synced_files:
+        print(f"Synced: {path}")
+    print(
+        f"Router size: ~{res.token_report.router_tokens:,} tokens vs ~{res.token_report.flat_tokens:,} flat "
+        f"(-{res.token_report.saved_percent:.1f}% context saved)"
+    )
+    return 1 if errors else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arborflow",
@@ -220,6 +251,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="Scaffold a starter ArborFlow skill tree")
     p_init.add_argument("--root", default="skills", help="Skills root directory (default: skills)")
     p_init.set_defaults(func=cmd_init)
+
+    p_add = sub.add_parser("add", help="Install a local or GitHub skill into a branch, lint it, and auto-sync routers")
+    p_add.add_argument("source", help="Local skill folder/SKILL.md path or GitHub repository URL")
+    p_add.add_argument("--into", default="", help="Target branch inside skills root (e.g. 3d/blender or backend/api)")
+    p_add.add_argument("--name", default=None, help="Override installed skill folder name")
+    p_add.add_argument("--root", default="skills", help="Skills root directory")
+    p_add.add_argument("--project", default=None, help="Project root directory")
+    p_add.add_argument("--targets", default="agents,claude,cursor", help="Comma-separated sync targets")
+    p_add.add_argument("--no-sync", action="store_true", help="Skip automatic router sync")
+    p_add.set_defaults(func=cmd_add)
 
     p_stats = sub.add_parser("stats", help="Show context token savings (flat vs ArborFlow tree)")
     p_stats.add_argument("--root", default="skills", help="Skills root directory")

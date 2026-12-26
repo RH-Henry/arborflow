@@ -126,6 +126,45 @@ class TestCLIAndEdgeCases(unittest.TestCase):
             with self.assertRaises(FlowRuntimeError):
                 runner.run(flow)
 
+    def test_cli_add_local_skill_auto_syncs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "proj"
+            skills_root = project / "skills"
+            src_skill = Path(tmp) / "incoming-skill"
+            src_skill.mkdir(parents=True)
+            (src_skill / "SKILL.md").write_text(
+                "---\nname: uv-unwrapping\ndescription: Clean UV seams and texel density packing in Blender\n---\n\n"
+                "# UV Unwrapping\n\nKeep texel density uniform.\n",
+                encoding="utf-8",
+            )
+
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["init", "--root", str(skills_root)]), 0)
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(
+                    [
+                        "add",
+                        str(src_skill),
+                        "--into",
+                        "3d/blender",
+                        "--root",
+                        str(skills_root),
+                        "--project",
+                        str(project),
+                        "--targets",
+                        "agents,claude",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            installed = skills_root / "3d" / "blender" / "uv-unwrapping" / "SKILL.md"
+            self.assertTrue(installed.is_file())
+            agents_text = (project / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("3d/blender/uv-unwrapping", agents_text)
+            self.assertIn("Whenever a new skill is installed", agents_text)
+            self.assertIn("Router size:", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
