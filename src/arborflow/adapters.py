@@ -12,6 +12,26 @@ from typing import Any, Dict, List, Optional
 from arborflow.tree import estimate_tokens
 
 
+TIER_MODELS: Dict[str, Dict[str, str]] = {
+    "claude": {"fast": "haiku", "balanced": "sonnet", "pro": "opus"},
+    "codex": {"fast": "gpt-5-mini", "balanced": "gpt-5-codex", "pro": "gpt-5.2-codex"},
+    "gemini": {"fast": "gemini-2.5-flash-lite", "balanced": "gemini-2.5-flash", "pro": "gemini-2.5-pro"},
+}
+
+
+def resolve_model(adapter_name: str, model: Optional[str] = None, tier: Optional[str] = None) -> Optional[str]:
+    """Resolve an explicit model name or portable tier ('fast'|'balanced'|'pro') for an adapter."""
+    if model:
+        return model
+    if tier:
+        key = tier.strip().lower()
+        mapping = TIER_MODELS.get(adapter_name, {})
+        if key in mapping:
+            return mapping[key]
+        return key
+    return None
+
+
 @dataclass
 class AgentRequest:
     kind: str  # "call" or "check"
@@ -21,6 +41,10 @@ class AgentRequest:
     rules: List[tuple[Path, str]]
     inputs: Dict[str, Any]
     criteria: Optional[str] = None
+    adapter: Optional[str] = None
+    model: Optional[str] = None
+    tier: Optional[str] = None
+    effort: Optional[str] = None
 
     def render_prompt(self) -> str:
         sections: List[str] = []
@@ -111,8 +135,20 @@ class DryRunAdapter(BaseAdapter):
     def invoke(self, req: AgentRequest) -> AgentResult:
         prompt = req.render_prompt()
         t_in = estimate_tokens(prompt)
-        summary = f"[dry-run] Would invoke '{req.skill_ref}' ({t_in} input tokens, {len(req.rules)} inherited rule(s))"
-        return AgentResult(ok=True, text=summary, data={"skill": req.skill_ref}, tokens_in=0, tokens_out=0)
+        target_adapter = req.adapter or self.name
+        resolved_model = resolve_model(target_adapter, model=req.model, tier=req.tier)
+        model_tag = f", model={resolved_model}" if resolved_model else ""
+        summary = (
+            f"[dry-run] Would invoke '{req.skill_ref}' via {target_adapter}{model_tag} "
+            f"({t_in} input tokens, {len(req.rules)} inherited rule(s))"
+        )
+        return AgentResult(
+            ok=True,
+            text=summary,
+            data={"skill": req.skill_ref, "adapter": target_adapter, "model": resolved_model},
+            tokens_in=0,
+            tokens_out=0,
+        )
 
 
 class MockAdapter(BaseAdapter):
@@ -130,6 +166,8 @@ class MockAdapter(BaseAdapter):
         key = f"{req.kind}:{req.skill_ref}"
         count = self.call_counts.get(key, 0) + 1
         self.call_counts[key] = count
+        target_adapter = req.adapter or self.name
+        resolved_model = resolve_model(target_adapter, model=req.model, tier=req.tier)
 
         # Allow scripted responses (list of responses or single value)
         if key in self.script or req.skill_ref in self.script:
@@ -150,19 +188,25 @@ class MockAdapter(BaseAdapter):
                 text = str(chosen)
                 ok = not text.upper().startswith("FAIL")
                 data = {}
+            data.setdefault("model", resolved_model)
+            data.setdefault("adapter", target_adapter)
             return AgentResult(ok=ok, text=text, data=data, tokens_in=t_in, tokens_out=estimate_tokens(text))
 
         if req.kind == "check":
-            # Default demo behavior: fail once then pass on retry if called multiple times,
-            # or pass immediately if criteria doesn't mention retry.
             text = f"PASS: Verified '{req.skill_ref}' against criteria ({req.criteria or 'default'})"
-            return AgentResult(ok=True, text=text, data={"attempt": count}, tokens_in=t_in, tokens_out=estimate_tokens(text))
+            return AgentResult(
+                ok=True,
+                text=text,
+                data={"attempt": count, "model": resolved_model, "adapter": target_adapter},
+                tokens_in=t_in,
+                tokens_out=estimate_tokens(text),
+            )
 
         text = f"[mock:{req.skill_ref}] Completed with inputs={list(req.inputs.keys())}"
         return AgentResult(
             ok=True,
             text=text,
-            data={"skill": req.skill_ref, "inputs": req.inputs, "attempt": count},
+            data={"skill": req.skill_ref, "inputs": req.inputs, "attempt": count, "model": resolved_model, "adapter": target_adapter},
             tokens_in=t_in,
             tokens_out=estimate_tokens(text),
         )
@@ -185,22 +229,36 @@ class CLIAdapter(BaseAdapter):
             raise ValueError(f"Unknown CLI adapter '{name}'. Use claude, codex, gemini, or --cmd.")
         self.timeout = timeout
 
+    def build_command(self, req: AgentRequest, prompt: str) -> List[str]:
+        base = list(self.command)
+        resolved_model = resolve_model(self.name, model=req.model, tier=req.tier)
+
+        if self.name == "claude":
+            if resolved_model:
+                base.extend(["--model", resolved_model])
+            if req.effort:
+                base.extend(["--effort", req.effort])
+        elif self.name == "codex":
+            if resolved_model:
+                base.extend(["--model", resolved_model])
+        elif self.name == "gemini":
+            if resolved_model:
+                # gemini -m <model> -p <prompt>
+                base = ["gemini", "-m", resolved_model, "-p"]
+
+        if any("{prompt}" in part for part in base):
+            return [part.replace("{prompt}", prompt) for part in base]
+        return base + [prompt]
+
     def invoke(self, req: AgentRequest) -> AgentResult:
         prompt = req.render_prompt()
         t_in = estimate_tokens(prompt)
-
-        # If `{prompt}` placeholder is present in command, substitute it; otherwise pass prompt via stdin or final arg.
-        if any("{prompt}" in part for part in self.command):
-            cmd = [part.replace("{prompt}", prompt) for part in self.command]
-            stdin_data = None
-        else:
-            cmd = list(self.command) + [prompt]
-            stdin_data = None
+        cmd = self.build_command(req, prompt)
 
         try:
             proc = subprocess.run(
                 cmd,
-                input=stdin_data,
+                input=None,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -223,8 +281,11 @@ class CLIAdapter(BaseAdapter):
             elif first_line.startswith("PASS"):
                 ok = True
 
-        data: Dict[str, Any] = {"returncode": proc.returncode}
-        # Attempt JSON parse if the agent returned a JSON object
+        data: Dict[str, Any] = {
+            "returncode": proc.returncode,
+            "adapter": self.name,
+            "model": resolve_model(self.name, model=req.model, tier=req.tier),
+        }
         if output.startswith("{") and output.endswith("}"):
             try:
                 parsed = json.loads(output)

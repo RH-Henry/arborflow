@@ -1,11 +1,14 @@
 ---
 name: arborflow
-description: Organize scattered LLM skills into a hierarchical folder tree, automatically place and optimize newly installed or created skills via `arborflow add`, compile a minimal AGENTS.md / CLAUDE.md / Cursor router that cuts context tokens, and author or execute 0-token Python-like .flow workflows with variables, loops, parallel calls, and human gates. Use when the user asks to organize skills, install or add a new skill into the project, reduce AGENTS.md or CLAUDE.md bloat, create multi-step AI workflows, or run an ArborFlow pipeline.
+description: Organize scattered LLM skills into a hierarchical folder tree (project-scoped or global via `--global`), automatically place and optimize newly installed skills via `arborflow add`, compile minimal AGENTS.md / CLAUDE.md / Cursor routers, and draft or execute 0-token Python-like .flow workflows with per-step model/tier routing (`tier="fast|balanced|pro"`, `model=`, `adapter=`) and anti-burn safety caps (`--max-calls`, `--max-tokens`, `--continuous`). Use when planning complex multi-step tasks, organizing skills, installing/adding a new skill, reducing AGENTS.md or CLAUDE.md bloat, or running an ArborFlow pipeline.
 ---
 
-# ArborFlow — Skill Tree Organizer & 0-Token Workflow Runtime
+# ArborFlow — Skill Tree Organizer, Planner & 0-Token Workflow Runtime
 
-Use this skill to transform a flat pile of agent instructions (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/`, `.claude/skills/`, etc.) into a clean **hierarchical skill tree** paired with **executable 0-token `.flow` workflows**.
+Use this skill in **three situations**:
+1. **During planning**: Turn a complex multi-step plan into a clean, inspectable `.flow` pipeline (choosing `tier="pro"` for hard reasoning steps, `tier="fast"` for lightweight checks, `parallel()` for independent work, and `gate()` for human sign-off).
+2. **Organizing skills (project or global)**: Structure flat instructions into `skills/` (for one project) or `~/.arborflow/skills/` (with `--global` for all projects) and sync compact routers to `AGENTS.md`, `CLAUDE.md`, and Cursor.
+3. **Installing/updating skills & executing workflows**: Run `arborflow add`, `check`, `sync`, `stats`, and `run` with anti-burn caps (`--max-calls 25`, `--max-tokens 100000`, or `--continuous` when explicitly requested).
 
 Zero external dependencies (pure Python 3.10+ stdlib). Run the bundled CLI via:
 
@@ -19,17 +22,31 @@ arborflow <command>
 
 ## Automatic Rule: Whenever a New Skill Is Installed or Created
 
-Every time you install a skill from GitHub/local disk or author a new skill inside a project managed by ArborFlow:
+Every time you install a skill from GitHub/local disk or author a new skill inside a project (or globally with `--global`):
 1. **Place it into the right domain branch** using `arborflow add`:
    ```bash
    python3 scripts/arborflow.py add <github-url-or-local-path> --into <domain/context> --root skills
+   # Or globally for all projects:
+   python3 scripts/arborflow.py add <github-url-or-local-path> --into <domain/context> --global
    ```
-   This automatically copies the skill into `skills/<domain/context>/<skill-name>/`, validates it (`check`), updates `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/arborflow.mdc` (`sync`), and reports the new context token savings.
+   This automatically copies the skill, validates it (`check`), updates `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/arborflow.mdc` (`sync`), and reports the new context token savings.
 2. **If a skill was created manually**, always run `check` and `sync` right after:
    ```bash
    python3 scripts/arborflow.py check --root skills && python3 scripts/arborflow.py sync --root skills
    ```
 3. **If it belongs to a multi-step pipeline**, wire it into the folder's `.flow` file (or create one).
+
+---
+
+## Per-Step Model Routing & Anti-Burn Guardrails
+- **Tiered model routing per call**: Pass `tier="fast" | "balanced" | "pro"`, `model="<exact-id>"`, `adapter="claude|codex|gemini"`, or `effort="low|medium|high"` to `call()` / `check()`:
+  ```python
+  plan = call("3d/blender/1.modeling", asset=asset, tier="pro", effort="high")
+  ok = check("3d/blender/2.topology", criteria="0 n-gons", output=plan, tier="fast")
+  ```
+- **Anti-burn safety caps (on by default)**:
+  - `--max-calls 25` (default) and `--max-tokens 100000` (default) stop cleanly and save a checkpoint before burning quota.
+  - Pass `--continuous` (or `--max-calls 0`) **only** when the user explicitly requests a continuous-improvement loop.
 
 ---
 

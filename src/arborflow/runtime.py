@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from arborflow.adapters import AgentRequest, AgentResult, BaseAdapter
+from arborflow.adapters import AgentRequest, AgentResult, BaseAdapter, build_adapter
 from arborflow.dsl import parse_flow
 from arborflow.tree import SkillTree
 
@@ -33,6 +33,10 @@ class _ReturnSignal(Exception):
 
 class FlowRuntimeError(Exception):
     pass
+
+
+class BudgetExceededError(FlowRuntimeError):
+    """Raised when a workflow hits its configured max_calls or max_tokens safety cap."""
 
 
 @dataclass
@@ -82,6 +86,9 @@ class FlowRunner:
         auto_approve: bool = False,
         allow_shell: bool = False,
         max_loop_iters: int = 50,
+        max_calls: Optional[int] = 25,
+        max_tokens: Optional[int] = 100000,
+        continuous: bool = False,
         state_dir: Optional[Path] = None,
         run_id: Optional[str] = None,
         resume: bool = False,
@@ -93,12 +100,16 @@ class FlowRunner:
         self.inputs = dict(inputs or {})
         self.auto_approve = auto_approve
         self.allow_shell = allow_shell
-        self.max_loop_iters = max_loop_iters
+        self.continuous = continuous
+        self.max_loop_iters = None if continuous else max_loop_iters
+        self.max_calls = None if (continuous or not max_calls) else max_calls
+        self.max_tokens = None if (continuous or not max_tokens) else max_tokens
         self.state_dir = state_dir or (tree.root.parent / ".arborflow" / "runs")
         self.run_id = run_id or uuid.uuid4().hex[:10]
         self.resume = resume
         self.gate_handler = gate_handler
         self.verbose = verbose
+        self._adapter_cache: Dict[str, BaseAdapter] = {adapter.name: adapter}
 
         self.env: Dict[str, Any] = {}
         self.extra_rules: List[Path] = []
@@ -201,9 +212,10 @@ class FlowRunner:
             count = 0
             for item in iterable:
                 count += 1
-                if count > self.max_loop_iters:
+                if self.max_loop_iters is not None and count > self.max_loop_iters:
                     raise FlowRuntimeError(
-                        f"For-loop exceeded safety cap of {self.max_loop_iters} iterations at line {stmt.lineno}."
+                        f"For-loop exceeded safety cap of {self.max_loop_iters} iterations at line {stmt.lineno}. "
+                        "Pass --continuous to allow unbounded loops."
                     )
                 self._assign(stmt.target, item)
                 try:
@@ -219,9 +231,10 @@ class FlowRunner:
             count = 0
             while self._eval(stmt.test):
                 count += 1
-                if count > self.max_loop_iters:
+                if self.max_loop_iters is not None and count > self.max_loop_iters:
                     raise FlowRuntimeError(
-                        f"While-loop exceeded safety cap of {self.max_loop_iters} iterations at line {stmt.lineno}."
+                        f"While-loop exceeded safety cap of {self.max_loop_iters} iterations at line {stmt.lineno}. "
+                        "Pass --continuous to allow unbounded loops."
                     )
                 try:
                     self._exec_block(stmt.body)
@@ -426,6 +439,32 @@ class FlowRunner:
         }
         return helpers[fname](*args, **kwargs)
 
+    def _resolve_adapter(self, adapter_override: Optional[str]) -> BaseAdapter:
+        """Select per-step adapter while keeping mock/dry-run simulation safe."""
+        if not adapter_override or self.adapter.name in {"mock", "dry-run"}:
+            return self.adapter
+        if adapter_override not in self._adapter_cache:
+            self._adapter_cache[adapter_override] = build_adapter(adapter_override)
+        return self._adapter_cache[adapter_override]
+
+    def _check_budget(self, upcoming_calls: int = 1) -> None:
+        assert self._report is not None
+        if self.max_calls is not None and (self._report.agent_calls + upcoming_calls) > self.max_calls:
+            self._save_state()
+            raise BudgetExceededError(
+                f"Safety cap reached: max_calls={self.max_calls} (executed {self._report.agent_calls}). "
+                f"Checkpoint saved to {self._report.state_file}. "
+                "Resume with a higher --max-calls or pass --continuous for explicit continuous loops."
+            )
+        total_tokens = self._report.tokens_in + self._report.tokens_out
+        if self.max_tokens is not None and total_tokens >= self.max_tokens:
+            self._save_state()
+            raise BudgetExceededError(
+                f"Safety cap reached: max_tokens={self.max_tokens} (used {total_tokens:,}). "
+                f"Checkpoint saved to {self._report.state_file}. "
+                "Resume with a higher --max-tokens or pass --continuous."
+            )
+
     def _prepare_request(
         self, kind: str, skill_ref: str, inputs: Dict[str, Any], criteria: Optional[str] = None
     ) -> AgentRequest:
@@ -440,8 +479,16 @@ class FlowRunner:
                 rule_paths.append(extra)
 
         rules = [(p, p.read_text(encoding="utf-8")) for p in rule_paths if p.is_file()]
+
+        # Extract reserved routing kwargs without mutating caller dict
+        payload_inputs = dict(inputs)
+        step_adapter = payload_inputs.pop("adapter", None)
+        step_model = payload_inputs.pop("model", None)
+        step_tier = payload_inputs.pop("tier", None)
+        step_effort = payload_inputs.pop("effort", None)
+
         serializable_inputs = {
-            k: (v.text if isinstance(v, AgentResult) else v) for k, v in inputs.items()
+            k: (v.text if isinstance(v, AgentResult) else v) for k, v in payload_inputs.items()
         }
         return AgentRequest(
             kind=kind,
@@ -451,6 +498,10 @@ class FlowRunner:
             rules=rules,
             inputs=serializable_inputs,
             criteria=criteria,
+            adapter=str(step_adapter) if step_adapter else None,
+            model=str(step_model) if step_model else None,
+            tier=str(step_tier) if step_tier else None,
+            effort=str(step_effort) if step_effort else None,
         )
 
     def _invoke_agent(
@@ -466,9 +517,12 @@ class FlowRunner:
             self._emit(f"[resume:0-tok] Replayed {kind}('{skill_ref}') from checkpoint")
             return cached_res
 
+        self._check_budget(upcoming_calls=1)
         req = self._prepare_request(kind, skill_ref, inputs, criteria=criteria)
-        self._emit(f"[{self.adapter.name}] {kind}('{skill_ref}') (+{len(req.rules)} inherited rule(s))")
-        result = self.adapter.invoke(req)
+        active_adapter = self._resolve_adapter(req.adapter)
+        route_info = f" tier={req.tier}" if req.tier else (f" model={req.model}" if req.model else "")
+        self._emit(f"[{active_adapter.name}{route_info}] {kind}('{skill_ref}') (+{len(req.rules)} inherited rule(s))")
+        result = active_adapter.invoke(req)
 
         self._report.agent_calls += 1
         self._report.tokens_in += result.tokens_in
@@ -507,9 +561,13 @@ class FlowRunner:
                 to_run.append((idx, step_key, fname, skill_ref, req))
 
         if to_run:
+            self._check_budget(upcoming_calls=len(to_run))
             self._emit(f"[parallel] Running {len(to_run)} agent call(s) concurrently...")
             with ThreadPoolExecutor(max_workers=len(to_run)) as pool:
-                futures = {pool.submit(self.adapter.invoke, req): (idx, step_key) for idx, step_key, _, _, req in to_run}
+                futures = {
+                    pool.submit(self._resolve_adapter(req.adapter).invoke, req): (idx, step_key)
+                    for idx, step_key, _, _, req in to_run
+                }
                 for fut, (idx, step_key) in futures.items():
                     res = fut.result()
                     results[idx] = res

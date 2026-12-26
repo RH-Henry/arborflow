@@ -171,7 +171,7 @@ The savings compound inside loops: in a flat 13-skill setup, an 8-turn retry loo
 ## CLI Cheat Sheet
 
 ```bash
-arborflow init --root skills                                    # Scaffold a starter tree + demo .flow
+arborflow init --root skills                                    # Scaffold a project skill tree (or --global for all projects)
 arborflow add <url-or-path> --into 3d/blender                   # Install a skill into a branch, lint & auto-sync
 arborflow check --root skills                                   # Static linter (CI-ready, exit 1 on errors)
 arborflow stats --root skills                                   # Measure flat vs tree token savings
@@ -179,9 +179,10 @@ arborflow sync --root skills --targets agents,claude,cursor     # Update AGENTS.
 arborflow graph --root skills                                   # ASCII tree with per-skill token counts
 arborflow graph --flow path/to/asset.flow                       # Auto-generated Mermaid flowchart
 arborflow run path/to/asset.flow --adapter dry-run              # Preview prompts & token costs (0 calls)
-arborflow run path/to/asset.flow --adapter claude               # Run with Claude Code CLI
-arborflow run path/to/asset.flow --adapter codex                # Run with OpenAI Codex CLI
-arborflow run path/to/asset.flow --adapter gemini               # Run with Gemini CLI
+arborflow run path/to/asset.flow --adapter claude --max-calls 20 --max-tokens 80000
+arborflow run path/to/asset.flow --adapter claude --continuous  # Explicitly allow unbounded continuous loops
+arborflow run path/to/asset.flow --adapter codex
+arborflow run path/to/asset.flow --adapter gemini
 arborflow run path/to/asset.flow --adapter custom --cmd "my-cli {prompt}"
 ```
 
@@ -189,13 +190,14 @@ arborflow run path/to/asset.flow --adapter custom --cmd "my-cli {prompt}"
 
 ## `.flow` Language Quick Reference
 
-`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access, hard loop iteration cap of 50).
+`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access, configurable loop/call/token caps: defaults `max_calls=25`, `max_tokens=100,000`, `max_loop_iters=50`; pass `--continuous` for explicit continuous-improvement loops).
 
 - **0-token control flow**: untyped variables, `f"..."`, lists, dicts, math, `if`/`elif`/`else`, `for`, `while`, `break`, `continue`, `return`, `input("key", default)`, `use("rule.md")`, `gate("Approve?")`, `log("...")`, `run_flow("sub.flow")`, `shell("cmd")` *(opt-in via `--allow-shell`)*.
-- **Agent calls**:
-  - `res = call("domain/skill", **inputs)` → returns `Result` (`.ok`, `.text`, `.data`)
-  - `verdict = check("domain/skill", criteria="...", **inputs)` → returns `Result` with `.ok` (`PASS`/`FAIL`)
-  - `a, b = parallel(call(...), call(...))` → runs calls concurrently
+- **Agent calls with per-step model routing**:
+  - `res = call("domain/skill", tier="pro", effort="high", **inputs)` → returns `Result` (`.ok`, `.text`, `.data`)
+  - `verdict = check("domain/skill", criteria="...", tier="fast", **inputs)` → returns `Result` with `.ok` (`PASS`/`FAIL`)
+  - `a, b = parallel(call(..., adapter="claude", model="opus"), call(..., adapter="gemini", model="gemini-2.5-flash"))` → runs calls concurrently
+  - Portable `tier` mapping: `fast` (`haiku` / `gpt-5-mini` / `gemini-2.5-flash-lite`), `balanced` (`sonnet` / `gpt-5-codex` / `gemini-2.5-flash`), `pro` (`opus` / `gpt-5.2-codex` / `gemini-2.5-pro`).
 - **Built-in pure helpers**: `range`, `len`, `str`, `int`, `float`, `bool`, `min`, `max`, `abs`, `round`, `lower`, `upper`, `strip`, `contains`, `join`, `split`, `get`.
 
 Full AI authoring instructions live in [`SKILL.md`](SKILL.md).
