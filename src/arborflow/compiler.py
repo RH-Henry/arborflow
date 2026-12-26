@@ -24,7 +24,7 @@ class TokenReport:
     saved_percent: float
 
 
-def build_router_markdown(tree: SkillTree, project_root: Path) -> str:
+def build_router_markdown(tree: SkillTree, project_root: Path, inline_always: bool = True) -> str:
     """Build a minimal, high-signal routing table pointing into the skill tree."""
     try:
         rel_skills = tree.root.resolve().relative_to(project_root.resolve()).as_posix()
@@ -39,13 +39,20 @@ def build_router_markdown(tree: SkillTree, project_root: Path) -> str:
         "",
     ]
 
-    # Permanent rules section
+    # Permanent rules section — inlined by default so agents NEVER forget to read them
     global_rules = [r for r in tree.rules if r.scope == "global"]
     if global_rules:
-        lines.append("### Always-On Rules (Read First)")
+        lines.append("### Always-On Rules (Apply to Every Task)")
         for rule in global_rules:
-            lines.append(f"- `{rel_skills}/{rule.rule_id}`")
-        lines.append("")
+            if inline_always and rule.path.is_file():
+                body = rule.path.read_text(encoding="utf-8").strip()
+                lines.append(f"<!-- source: {rel_skills}/{rule.rule_id} -->")
+                lines.append(body)
+                lines.append("")
+            else:
+                lines.append(f"- `{rel_skills}/{rule.rule_id}`")
+        if not inline_always:
+            lines.append("")
 
     # Executable workflows section
     if tree.flows:
@@ -81,8 +88,8 @@ def compute_token_report(tree: SkillTree, project_root: Path) -> TokenReport:
     flat_tokens = tree.total_skill_tokens() + sum(r.tokens for r in tree.rules) + sum(
         f.tokens for f in tree.flows.values()
     )
-    router_md = build_router_markdown(tree, project_root)
-    router_tokens = estimate_tokens(router_md) + tree.total_global_rule_tokens()
+    router_md = build_router_markdown(tree, project_root, inline_always=True)
+    router_tokens = estimate_tokens(router_md)
     saved = max(0, flat_tokens - router_tokens)
     pct = (saved / flat_tokens * 100.0) if flat_tokens > 0 else 0.0
     return TokenReport(

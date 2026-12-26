@@ -53,6 +53,7 @@ class TestLinterAndCompiler(unittest.TestCase):
             content = agents_md.read_text(encoding="utf-8")
             self.assertIn("Keep this untouched.", content)
             self.assertIn("<!-- arborflow:start -->", content)
+            self.assertIn("Always use metric units", content)
             self.assertIn("3d/blender/asset.flow", content)
 
             # Re-running sync should be idempotent

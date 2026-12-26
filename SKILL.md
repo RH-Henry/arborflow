@@ -66,25 +66,48 @@ skills/
 
 ---
 
-## `.flow` Micro-Language Reference (0-Token Control Flow)
+## Workflow Authoring Guide (How to Program `.flow` Files)
 
-`.flow` uses a safe, sandboxed subset of Python. Variables, `if`/`elif`/`else`, `for`, `while`, `break`, `continue`, `return`, f-strings, lists, and dicts execute in **0 tokens**. Only `call()`, `check()`, and `parallel()` invoke an LLM agent (and inject *only* the target `SKILL.md` + inherited rules).
+`.flow` uses a **safe, sandboxed subset of Python** executed in **0 tokens**. Only `call()`, `check()`, and `parallel()` invoke an LLM agent (injecting *only* the target `SKILL.md` + inherited `always-on/` and `_always.md` rules).
 
-| Primitive | Purpose |
-| :--- | :--- |
-| `x = input("name", default)` | Read CLI `--input name=val` or fallback default (0 tokens) |
-| `use("path/to/rule.md")` | Attach an extra rule file for subsequent calls (0 tokens) |
-| `res = call("domain/skill", k=v)` | Invoke agent with ONLY that skill + inherited rules. Returns `Result` (`.text`, `.ok`, `.data`) |
-| `ok = check("domain/skill", criteria="...", target=x)` | Run verification step; `.ok` is `True` on `PASS`, `False` on `FAIL` |
-| `a, b = parallel(call(...), call(...))` | Execute multiple `call()`/`check()` concurrently |
-| `if gate("Approve?"):` | Pause for human confirmation (0 tokens) |
-| `log(f"Step done: {x}")` | Print progress log (0 tokens) |
-| `shell("cmd")` | Deterministic local command (requires `--allow-shell`, 0 tokens) |
-| `run_flow("other.flow", k=v)` | Invoke a nested `.flow` file |
+### 1. Allowed Primitives
+
+| Primitive | Tokens | Purpose & Return Value |
+| :--- | :---: | :--- |
+| `x = input("name", default)` | 0 | Read CLI `--input name=val` or fallback default |
+| `use("path/to/rule.md")` | 0 | Attach an extra rule file for subsequent calls |
+| `res = call("domain/skill", k=v)` | LLM | Run agent with ONLY that skill + inherited rules. Returns `AgentResult` |
+| `verdict = check("domain/skill", criteria="...", target=x)` | LLM | Run verification (`PASS`/`FAIL`). `verdict.ok` is `True` or `False` |
+| `a, b = parallel(call(...), call(...))` | LLM | Execute multiple `call()`/`check()` concurrently; unpacks into variables |
+| `if gate("Approve?"):` | 0 | Pause for human confirmation (`True`/`False`) |
+| `log(f"Step done: {x}")` | 0 | Print progress log |
+| `shell("cmd")` | 0 | Run local shell command (opt-in via `--allow-shell`); returns `AgentResult` |
+| `run_flow("other.flow", k=v)` | 0 | Invoke a nested `.flow` file and capture its `return` value |
+
+### 2. Accessing `AgentResult` & Safe Helpers (0 Tokens)
+- Every `call()`, `check()`, and `shell()` returns an `AgentResult` with attributes:
+  - `res.ok` (`bool`), `res.text` (`str`), `res.data` (`dict`), `res.tokens_in` (`int`), `res.tokens_out` (`int`).
+  - Indexing `res["key"]` reads from `res.data`.
+- **Allowed pure helpers** (do NOT call arbitrary methods like `s.lower()` — use the built-in helper functions instead):
+  `range`, `len`, `str`, `int`, `float`, `bool`, `min`, `max`, `abs`, `round`, `lower(s)`, `upper(s)`, `strip(s)`, `contains(text, sub)`, `join(sep, items)`, `split(s, sep)`, `get(d, key, default)`.
+- **Allowed control flow**: untyped variables, lists, tuples, dicts, f-strings, math/comparisons, `if`/`elif`/`else`, `for`, `while` (always bound with a counter or `break`; hard cap is 50 iterations), `break`, `continue`, `return`.
+- **Forbidden (rejected by parser)**: `import`, `def`, `class`, `lambda`, `try/except`, `eval`/`exec`, arbitrary object methods (`x.split()` → use `split(x)`), and `_dunder` attributes.
+
+### 3. Authoring & Verification Checklist
+1. Start every `.flow` with a `# One-line description` comment (used in `AGENTS.md` routing tables).
+2. Prefer `for attempt in range(3):` + `check(...)` + `if review.ok: break` for refinement loops.
+3. Put `gate("...")` before destructive, expensive, or external actions (renders, deploys, sends).
+4. Always verify any new `.flow` with:
+   ```bash
+   python3 scripts/arborflow.py check --root skills
+   python3 scripts/arborflow.py run skills/<path>/<name>.flow --root skills --adapter dry-run
+   python3 scripts/arborflow.py run skills/<path>/<name>.flow --root skills --adapter mock --auto-approve
+   ```
 
 ### Example `.flow`
 
 ```python
+# 3D Blender asset production pipeline
 asset = input("asset", "sci-fi crate")
 mesh = call("3d/blender/1.modeling", asset=asset)
 
@@ -110,7 +133,7 @@ if gate("Approve preview before final render?"):
 
 - `init --root skills` — Scaffold a starter skill tree and demo `.flow`
 - `check --root skills` — Lint syntax, skill paths, loop bounds, cycles, and depth
-- `sync --root skills --targets agents,claude,cursor` — Update managed routing blocks in `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/arborflow.mdc`
+- `sync --root skills --targets agents,claude,cursor` — Update managed routing blocks (inlining `always-on/` rules) in `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/arborflow.mdc`
 - `stats --root skills` — Report exact flat-vs-tree context token savings
 - `graph --root skills [--flow path.flow --format mermaid]` — Render ASCII tree or Mermaid flowchart
 - `run path.flow --adapter mock|dry-run|claude|codex|gemini|custom [--resume <run_id>]` — Execute workflow with checkpointing
