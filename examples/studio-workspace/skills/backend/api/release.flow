@@ -1,0 +1,20 @@
+# Backend Feature Release Pipeline (0-token control flow)
+
+feature = input("feature", "user-notifications")
+log(f"Starting backend release workflow for '{feature}'")
+
+spec = call("backend/api/1.schema", feature=feature)
+impl = call("backend/api/2.endpoints", spec=spec)
+
+for attempt in range(3):
+    tests = call("backend/api/3.tests", impl=impl, attempt=attempt + 1)
+    verdict = check("backend/api/4.security", criteria="No SQLi, auth enforced, rate limits present", code=impl)
+    if verdict.ok:
+        log(f"Security & test gates passed on attempt {attempt + 1}")
+        break
+    impl = call("backend/api/2.endpoints", spec=spec, feedback=verdict)
+
+if gate(f"Approve release of '{feature}' to staging?"):
+    deploy = call("devops/deploy/release", feature=feature, tests=tests)
+    return deploy
+return "cancelled"

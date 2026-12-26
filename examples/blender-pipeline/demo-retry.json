@@ -1,0 +1,38 @@
+{
+  "call:3d/blender/1.modeling": {
+    "ok": true,
+    "text": "Created GEO_mecha_helmet blockout (0.32m x 0.28m x 0.30m) with non-destructive Mirror + Bevel stack."
+  },
+  "call:3d/blender/2.topology": [
+    {
+      "ok": true,
+      "text": "Retopology pass #1 complete: 14,820 tris, 4 n-gons remaining near visor bevel."
+    },
+    {
+      "ok": true,
+      "text": "Retopology pass #2 complete: 11,400 tris, 0 n-gons, all normals verified outside."
+    }
+  ],
+  "check:3d/blender/2.topology": [
+    {
+      "ok": false,
+      "text": "FAIL: Found 4 n-gons around visor seam. Retopology required."
+    },
+    {
+      "ok": true,
+      "text": "PASS: 0 n-gons, clean quad loops, 11,400 tris <= 15,000 budget."
+    }
+  ],
+  "call:3d/blender/3.materials": {
+    "ok": true,
+    "text": "Built MAT_mecha_titanium & MAT_visor_glass (Principled BSDF, 2K packed UVs, edge-wear mask)."
+  },
+  "call:3d/blender/4.lights": {
+    "ok": true,
+    "text": "Configured LGT_Key (5600K, 450W), LGT_Fill (6500K, 120W), LGT_Rim (4800K, 280W) + neutral studio HDRI."
+  },
+  "call:3d/blender/5.rendering": {
+    "ok": true,
+    "text": "Rendered 4K Cycles AgX (512 samples, OpenImageDenoise) -> renders/mecha_helmet_v01.exr"
+  }
+}

@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit test suite
+        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+      - name: Lint bundled examples with ArborFlow
+        run: |
+          python3 scripts/arborflow.py check --root examples/blender-pipeline/skills
+          python3 scripts/arborflow.py check --root examples/studio-workspace/skills
+
+      - name: Smoke-test 0-token workflow execution
+        run: |
+          python3 scripts/arborflow.py run examples/blender-pipeline/skills/3d/blender/asset.flow \
+            --adapter mock \
+            --mock-script examples/blender-pipeline/demo-retry.json \
+            --input asset="mecha helmet" \
+            --auto-approve
