@@ -1,0 +1,44 @@
+# 3D Blender Asset Production Pipeline (0-token control flow)
+
+asset = input("asset", "stylized sci-fi crate")
+max_polys = input("max_polys", 15000)
+
+log(f"Starting Blender asset pipeline for '{asset}' (budget <= {max_polys} tris)")
+
+# Step 1: Blockout & primary silhouette modeling
+mesh = call("3d/blender/1.modeling", asset=asset)
+
+# Step 2: Bounded zero-token topology refinement loop
+passed = False
+for attempt in range(3):
+    topo = call("3d/blender/2.topology", mesh=mesh, max_polys=max_polys, attempt=attempt + 1)
+    review = check(
+        "3d/blender/2.topology",
+        criteria=f"Zero n-gons, clean quad edge loops, triangle count <= {max_polys}",
+        output=topo,
+    )
+    if review.ok:
+        log(f"Topology approved on attempt {attempt + 1}")
+        mesh = topo
+        passed = True
+        break
+    log(f"Topology attempt {attempt + 1} failed, retrying...")
+    mesh = topo
+
+if not passed:
+    log("Warning: Topology reached max retries; proceeding with best mesh.")
+
+# Step 3 & 4: Materials and Lighting run in parallel
+materials, lights = parallel(
+    call("3d/blender/3.materials", mesh=mesh, style=asset),
+    call("3d/blender/4.lights", mesh=mesh, mood="three-point studio"),
+)
+
+# Human approval gate before expensive final render
+if gate(f"Approve materials & lighting for '{asset}' before 4K Cycles render?"):
+    final = call("3d/blender/5.rendering", materials=materials, lights=lights, engine="cycles")
+    log("Final render complete!")
+    return final
+else:
+    log("Pipeline paused by user before final render.")
+    return "paused"

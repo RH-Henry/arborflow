@@ -1,0 +1,79 @@
+"""Tests for static linter, tree scanner, multi-agent compiler, and graph renderer."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from arborflow.compiler import compute_token_report, sync_targets
+from arborflow.graph import render_ascii_tree, render_flow_mermaid
+from arborflow.linter import lint_tree
+from arborflow.tree import scan_skill_tree
+
+
+EXAMPLE_SKILLS = Path(__file__).resolve().parent.parent / "examples" / "blender-pipeline" / "skills"
+EXAMPLE_FLOW = EXAMPLE_SKILLS / "3d" / "blender" / "asset.flow"
+
+
+class TestLinterAndCompiler(unittest.TestCase):
+    def test_blender_example_has_zero_errors(self):
+        tree = scan_skill_tree(EXAMPLE_SKILLS)
+        self.assertEqual(len(tree.skills), 5)
+        self.assertEqual(len(tree.flows), 1)
+        self.assertEqual(len(tree.rules), 2)
+
+        issues = lint_tree(tree)
+        errors = [i for i in issues if i.severity == "error"]
+        self.assertEqual(errors, [])
+
+        # Verify rule inheritance on 1.modeling (global studio-rules.md + blender/_always.md)
+        modeling = tree.skills["3d/blender/1.modeling"]
+        self.assertEqual(len(modeling.inherited_rules), 2)
+
+    def test_linter_catches_broken_skill_and_unbounded_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            root.mkdir()
+            bad_flow = root / "broken.flow"
+            bad_flow.write_text('while True:\n    call("does/not/exist")\n', encoding="utf-8")
+            tree = scan_skill_tree(root)
+            codes = {i.code for i in lint_tree(tree)}
+            self.assertIn("AF101", codes)
+            self.assertIn("AF102", codes)
+
+    def test_sync_preserves_user_content_and_computes_savings(self):
+        tree = scan_skill_tree(EXAMPLE_SKILLS)
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            agents_md = project / "AGENTS.md"
+            agents_md.write_text("# My Custom Notes\n\nKeep this untouched.\n", encoding="utf-8")
+
+            written = sync_targets(tree, project, targets=("agents", "claude", "cursor"))
+            self.assertEqual(len(written), 3)
+
+            content = agents_md.read_text(encoding="utf-8")
+            self.assertIn("Keep this untouched.", content)
+            self.assertIn("<!-- arborflow:start -->", content)
+            self.assertIn("3d/blender/asset.flow", content)
+
+            # Re-running sync should be idempotent
+            sync_targets(tree, project, targets=("agents",))
+            self.assertEqual(agents_md.read_text(encoding="utf-8").count("<!-- arborflow:start -->"), 1)
+
+            report = compute_token_report(tree, project)
+            self.assertGreater(report.flat_tokens, 0)
+            self.assertGreater(report.router_tokens, 0)
+
+    def test_graph_outputs_ascii_and_mermaid(self):
+        tree = scan_skill_tree(EXAMPLE_SKILLS)
+        ascii_out = render_ascii_tree(tree)
+        self.assertIn("asset.flow", ascii_out)
+        self.assertIn("1.modeling/", ascii_out)
+
+        mermaid_out = render_flow_mermaid(EXAMPLE_FLOW)
+        self.assertIn("flowchart TD", mermaid_out)
+        self.assertIn("parallel fork", mermaid_out)
+        self.assertIn("Gate:", mermaid_out)
+
+
+if __name__ == "__main__":
+    unittest.main()
