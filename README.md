@@ -154,9 +154,9 @@ The savings compound inside loops: in a flat 13-skill setup, an 8-turn retry loo
 
 ---
 
-## Blind A/B Field Test (Real Renders & Honest Trade-offs)
+## Blind A/B Field Test (Single Run, `n = 1` — Real Renders & Honest Trade-offs)
 
-To test ArborFlow without cherry-picking, we gave two **fresh, zero-context agent sessions** the **exact same prompt** (*create and render a realistic Patagonian sunrise landscape in headless Blender 4.0.2 Cycles, 960×540, 48 adaptive samples*) inside two copies of the **same 13-skill studio project**:
+To test ArborFlow without cherry-picking, we ran **one single blind A/B trial (`n = 1`, not yet a statistical benchmark)** using **two identical, fresh, zero-context Antigravity agent sessions** (same underlying model, same Ubuntu 24.04 VM, headless Blender 4.0.2 Cycles CPU) given the **exact same prompt** (*create and render a realistic Patagonian sunrise landscape, 960×540, 48 adaptive samples*) inside two copies of the **same 13-skill studio project**:
 
 - **Run A (Blind — ArborFlow project)**: `AGENTS.md` compiled by `arborflow sync` (~616 tokens) + `skills/` tree. **Zero mention of ArborFlow in the prompt.**
 - **Run B (Control — Flat project)**: all 13 skills + rules concatenated flat into `AGENTS.md` (~2,689 tokens). ArborFlow explicitly forbidden.
@@ -165,10 +165,11 @@ To test ArborFlow without cherry-picking, we gave two **fresh, zero-context agen
 | :---: | :---: |
 | ![Patagonia sunrise rendered in Blender 4.0 Cycles with ArborFlow](docs/assets/patagonia_arborflow.png) | ![Patagonia sunrise rendered in Blender 4.0 Cycles with flat AGENTS.md](docs/assets/patagonia_flat.png) |
 
-### Measured results
+### Measured results (`n = 1`)
 
 | Metric | Run A (**ArborFlow**) | Run B (**Flat**) | Delta |
 | :--- | ---: | ---: | :--- |
+| Agent & runtime | Fresh Antigravity agent (same model) | Fresh Antigravity agent (same model) | Identical |
 | Spontaneous branch routing (no hint) | **Yes** (`3d/blender/*` + `asset.flow`; 8 unrelated skills skipped) | No (all 13 loaded) | **100% automatic** |
 | Startup `AGENTS.md` *(measured)* | **616 tokens** | 2,689 tokens | **-77.1%** |
 | Total project skill context read *(measured)* | **1,750 tokens** | 2,689 tokens | **-34.9%** |
@@ -176,10 +177,11 @@ To test ArborFlow without cherry-picking, we gave two **fresh, zero-context agen
 | Total wall-clock time *(measured)* | **9m 37s** (577 s) | 11m 06s (666 s) | **-13.4%** |
 | Pure LLM time excluding Cycles renders *(estimated)* | **~467 s** | ~533 s | **-12.4%** |
 | Thinking tokens *(estimated at ~65 tok/s, ±20%)* | **~15,000 tok** | ~18,650 tok | **~-19%** |
-| Output quality (both audited at 0 n-gons) | High (rich foreground tussocks, crisp spires) | High (strong lake mirror reflection) | **No quality drop** |
+| Output quality (both audited at 0 n-gons) | Equally realistic (rich foreground tussocks, crisp spires) | Equally realistic, slightly more cinematic framing/reflection | **Same overall quality** |
 
 ### Honest takeaways (including when NOT to use ArborFlow)
-- **No quality loss from trimming context**: dropping 77% of startup clutter and skipping 8 unrelated skills did not degrade output quality — both runs followed every naming (`GEO_`/`MAT_`/`LGT_`/`CAM_`), topology (0 n-gons), and preview-first rule.
+- **Single trial caveat (`n = 1`)**: this is one controlled observation, not a statistically significant benchmark yet — a broader multi-run, multi-domain test suite is planned.
+- **Same overall output quality**: personally, I find **Run B's render slightly more cinematic** (stronger lake reflection and framing), while **both are equally realistic** — confirming that trimming 77% of startup context and skipping 8 unrelated skills did **not** degrade output quality or rule adherence (`GEO_`/`MAT_`/`LGT_`/`CAM_`, 0 n-gons, preview-first).
 - **You need `arborflow sync` in the repo**: in an earlier blind test inside an *empty* folder with no `AGENTS.md` router, the agent didn't magically invoke ArborFlow on a one-shot task — it just called the direct Blender skill. ArborFlow activates naturally once your repo has a synced `AGENTS.md` / `CLAUDE.md` router or a `.flow` pipeline.
 - **When NOT to bother**: if your project only has 2–3 tiny skills and no multi-step loops, a plain `AGENTS.md` is simpler and fine. ArborFlow pays off once you cross ~10–15+ skills, need cross-agent sync (`AGENTS.md` + `CLAUDE.md` + Cursor), or run repeatable multi-step/retry workflows via `arborflow run`.
 
