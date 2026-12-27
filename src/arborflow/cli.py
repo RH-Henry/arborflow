@@ -191,8 +191,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         inputs=inputs,
         auto_approve=args.auto_approve,
         allow_shell=args.allow_shell,
-        max_calls=args.max_calls,
-        max_tokens=args.max_tokens,
+        max_calls=None if args.max_calls == 0 else args.max_calls,
+        max_tokens=None if args.max_tokens == 0 else args.max_tokens,
         continuous=args.continuous,
         run_id=args.resume or args.run_id,
         resume=bool(args.resume),
@@ -207,6 +207,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"0-token flow ops  : {report.control_ops}")
     print(f"Agent calls       : {report.agent_calls} (cached replays: {report.cached_replays})")
     print(f"Tokens (in / out) : {report.tokens_in:,} / {report.tokens_out:,} ({report.usage_source})")
+    if report.thinking_tokens:
+        print(f"Thinking tokens   : {report.thinking_tokens:,}")
     if report.cache_read_tokens or report.cache_write_tokens:
         print(f"Cache (read/write): {report.cache_read_tokens:,} / {report.cache_write_tokens:,}")
     if report.state_file:

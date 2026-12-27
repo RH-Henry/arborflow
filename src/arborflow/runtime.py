@@ -50,6 +50,7 @@ class RunReport:
     cached_replays: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    thinking_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     usage_source: str = "estimated"
@@ -106,8 +107,9 @@ class FlowRunner:
         self.allow_shell = allow_shell
         self.continuous = continuous
         self.max_loop_iters = None if continuous else max_loop_iters
-        self.max_calls = None if (continuous or not max_calls) else max_calls
-        self.max_tokens = None if (continuous or not max_tokens) else max_tokens
+        # Keep explicit 0 as an exhausted cap (never coerce 0 -> None/unlimited!).
+        self.max_calls = None if continuous else max_calls
+        self.max_tokens = None if continuous else max_tokens
         self.state_dir = state_dir or (tree.root.parent / ".arborflow" / "runs")
         self.run_id = run_id or uuid.uuid4().hex[:10]
         self.resume = resume
@@ -119,6 +121,7 @@ class FlowRunner:
         self.extra_rules: List[Path] = []
         self._step_counter = 0
         self._subflow_counter = 0
+        self._usage_sources: set[str] = set()
         self._checkpoints: Dict[str, Dict[str, Any]] = {}
         self._current_flow_path: Optional[Path] = None
         self._flow_sha256: str = ""
@@ -173,6 +176,7 @@ class FlowRunner:
                 "cached_replays": self._report.cached_replays,
                 "tokens_in": self._report.tokens_in,
                 "tokens_out": self._report.tokens_out,
+                "thinking_tokens": self._report.thinking_tokens,
                 "cache_read_tokens": self._report.cache_read_tokens,
                 "cache_write_tokens": self._report.cache_write_tokens,
                 "usage_source": self._report.usage_source,
@@ -423,7 +427,7 @@ class FlowRunner:
             remaining_tokens = (
                 None
                 if self.max_tokens is None
-                else max(0, self.max_tokens - (self._report.tokens_in + self._report.tokens_out))
+                else max(0, self.max_tokens - self._total_tokens_used())
             )
             sub_runner = FlowRunner(
                 tree=self.tree,
@@ -447,10 +451,11 @@ class FlowRunner:
             self._report.cached_replays += sub_report.cached_replays
             self._report.tokens_in += sub_report.tokens_in
             self._report.tokens_out += sub_report.tokens_out
+            self._report.thinking_tokens += sub_report.thinking_tokens
             self._report.cache_read_tokens += sub_report.cache_read_tokens
             self._report.cache_write_tokens += sub_report.cache_write_tokens
-            if sub_report.usage_source == "api":
-                self._report.usage_source = "api"
+            if sub_report.agent_calls > 0:
+                self._record_usage_source(sub_report.usage_source)
             return sub_report.return_value
 
         # Pure helper functions (0 tokens)
@@ -475,12 +480,37 @@ class FlowRunner:
         }
         return helpers[fname](*args, **kwargs)
 
+    def _total_tokens_used(self) -> int:
+        assert self._report is not None
+        return (
+            self._report.tokens_in
+            + self._report.tokens_out
+            + self._report.thinking_tokens
+            + self._report.cache_read_tokens
+            + self._report.cache_write_tokens
+        )
+
+    def _record_usage_source(self, source: str) -> None:
+        assert self._report is not None
+        if source == "mixed":
+            self._usage_sources.update({"api", "estimated"})
+        else:
+            self._usage_sources.add(source)
+        if len(self._usage_sources) > 1:
+            self._report.usage_source = "mixed"
+        elif len(self._usage_sources) == 1:
+            self._report.usage_source = next(iter(self._usage_sources))
+
     def _resolve_adapter(self, adapter_override: Optional[str]) -> BaseAdapter:
-        """Select per-step adapter while keeping mock/dry-run simulation safe."""
+        """Select per-step adapter while keeping mock/dry-run simulation safe and propagating json_usage."""
         if not adapter_override or self.adapter.name in {"mock", "dry-run"}:
             return self.adapter
         if adapter_override not in self._adapter_cache:
-            self._adapter_cache[adapter_override] = build_adapter(adapter_override)
+            self._adapter_cache[adapter_override] = build_adapter(
+                adapter_override,
+                timeout=getattr(self.adapter, "timeout", 300),
+                json_usage=getattr(self.adapter, "json_usage", False),
+            )
         return self._adapter_cache[adapter_override]
 
     def _check_budget(self, upcoming_calls: int = 1) -> None:
@@ -492,7 +522,7 @@ class FlowRunner:
                 f"Checkpoint saved to {self._report.state_file}. "
                 "Resume with a higher --max-calls or pass --continuous for explicit continuous loops."
             )
-        total_tokens = self._report.tokens_in + self._report.tokens_out
+        total_tokens = self._total_tokens_used()
         if self.max_tokens is not None and total_tokens >= self.max_tokens:
             self._save_state()
             raise BudgetExceededError(
@@ -563,10 +593,10 @@ class FlowRunner:
         self._report.agent_calls += 1
         self._report.tokens_in += result.tokens_in
         self._report.tokens_out += result.tokens_out
+        self._report.thinking_tokens += result.thinking_tokens
         self._report.cache_read_tokens += result.cache_read_tokens
         self._report.cache_write_tokens += result.cache_write_tokens
-        if result.usage_source == "api":
-            self._report.usage_source = "api"
+        self._record_usage_source(result.usage_source)
         self._checkpoints[step_key] = result.to_dict()
         self._save_state()
         return result
@@ -614,10 +644,10 @@ class FlowRunner:
                     self._report.agent_calls += 1
                     self._report.tokens_in += res.tokens_in
                     self._report.tokens_out += res.tokens_out
+                    self._report.thinking_tokens += res.thinking_tokens
                     self._report.cache_read_tokens += res.cache_read_tokens
                     self._report.cache_write_tokens += res.cache_write_tokens
-                    if res.usage_source == "api":
-                        self._report.usage_source = "api"
+                    self._record_usage_source(res.usage_source)
                     self._checkpoints[step_key] = res.to_dict()
             self._save_state()
 

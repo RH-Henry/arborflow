@@ -92,6 +92,7 @@ class AgentResult:
     data: Dict[str, Any] = field(default_factory=dict)
     tokens_in: int = 0
     tokens_out: int = 0
+    thinking_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     usage_source: str = "estimated"  # "api" or "estimated"
@@ -119,6 +120,7 @@ class AgentResult:
             "data": self.data,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
+            "thinking_tokens": self.thinking_tokens,
             "cache_read_tokens": self.cache_read_tokens,
             "cache_write_tokens": self.cache_write_tokens,
             "usage_source": self.usage_source,
@@ -133,6 +135,7 @@ class AgentResult:
             data=dict(raw.get("data", {})),
             tokens_in=int(raw.get("tokens_in", 0)),
             tokens_out=int(raw.get("tokens_out", 0)),
+            thinking_tokens=int(raw.get("thinking_tokens", 0)),
             cache_read_tokens=int(raw.get("cache_read_tokens", 0)),
             cache_write_tokens=int(raw.get("cache_write_tokens", 0)),
             usage_source=str(raw.get("usage_source", "estimated")),
@@ -295,7 +298,7 @@ class CLIAdapter(BaseAdapter):
                     candidates.append(obj)
             except json.JSONDecodeError:
                 pass
-        else:
+        if not candidates:
             # Handle JSONL streams (e.g. `codex exec --json`)
             for line in stripped.splitlines():
                 line = line.strip()
@@ -315,14 +318,30 @@ class CLIAdapter(BaseAdapter):
                 text = obj["text"].strip()
             u = obj.get("usage")
             if isinstance(u, dict) and ("input_tokens" in u or "output_tokens" in u):
-                usage = {
-                    "input_tokens": int(u.get("input_tokens", 0)),
-                    "output_tokens": int(u.get("output_tokens", 0)),
-                    "cache_read_tokens": int(
-                        u.get("cache_read_input_tokens", u.get("cached_input_tokens", 0))
-                    ),
-                    "cache_write_tokens": int(u.get("cache_creation_input_tokens", 0)),
-                }
+                out_details = u.get("output_tokens_details")
+                details_reasoning = (
+                    int(out_details.get("reasoning_tokens", 0))
+                    if isinstance(out_details, dict)
+                    else 0
+                )
+                thinking = int(
+                    u.get("thinking_tokens", u.get("reasoning_tokens", details_reasoning))
+                )
+                if usage is None:
+                    usage = {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "thinking_tokens": 0,
+                        "cache_read_tokens": 0,
+                        "cache_write_tokens": 0,
+                    }
+                usage["input_tokens"] += int(u.get("input_tokens", 0))
+                usage["output_tokens"] += int(u.get("output_tokens", 0))
+                usage["thinking_tokens"] += thinking
+                usage["cache_read_tokens"] += int(
+                    u.get("cache_read_input_tokens", u.get("cached_input_tokens", 0))
+                )
+                usage["cache_write_tokens"] += int(u.get("cache_creation_input_tokens", 0))
 
         return text, parsed_data, usage
 
@@ -385,6 +404,7 @@ class CLIAdapter(BaseAdapter):
                 data=data,
                 tokens_in=api_usage["input_tokens"],
                 tokens_out=api_usage["output_tokens"],
+                thinking_tokens=api_usage["thinking_tokens"],
                 cache_read_tokens=api_usage["cache_read_tokens"],
                 cache_write_tokens=api_usage["cache_write_tokens"],
                 usage_source="api",

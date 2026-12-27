@@ -243,6 +243,105 @@ class TestRuntime(unittest.TestCase):
             self.assertEqual(res.cache_read_tokens, 1200)
             self.assertEqual(res.cache_write_tokens, 300)
 
+    def test_run_flow_exhausted_budget_zero_does_not_become_unlimited(self):
+        """Edge case #1: remaining_calls == 0 must stay 0 (blocked), never coerced to None/unlimited."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            (root / "a").mkdir(parents=True)
+            (root / "a" / "SKILL.md").write_text("---\nname: a\ndescription: a\n---\n# a\n", encoding="utf-8")
+            (root / "sub.flow").write_text('return call("a")\n', encoding="utf-8")
+            main_flow = root / "main.flow"
+            main_flow.write_text('x = call("a")\ny = run_flow("sub.flow")\nreturn y\n', encoding="utf-8")
+
+            tree = scan_skill_tree(root)
+            runner = FlowRunner(
+                tree=tree,
+                adapter=MockAdapter(),
+                max_calls=1,
+                state_dir=Path(tmp) / "state",
+                verbose=False,
+            )
+            with self.assertRaises(BudgetExceededError):
+                runner.run(main_flow)
+
+    def test_resolve_adapter_propagates_json_usage(self):
+        """Edge case #2: per-step adapter override inherits parent json_usage and timeout."""
+        tree = scan_skill_tree(EXAMPLE_SKILLS)
+        parent = CLIAdapter("claude", timeout=120, json_usage=True)
+        runner = FlowRunner(tree=tree, adapter=parent, verbose=False)
+        resolved = runner._resolve_adapter("codex")
+        self.assertIsInstance(resolved, CLIAdapter)
+        self.assertTrue(resolved.json_usage)
+        self.assertEqual(resolved.timeout, 120)
+
+    def test_usage_source_becomes_mixed_when_api_and_estimated_coexist(self):
+        """Edge case #3: mixing api and estimated calls sets report.usage_source == 'mixed'."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            (root / "a").mkdir(parents=True)
+            (root / "a" / "SKILL.md").write_text("---\nname: a\ndescription: a\n---\n# a\n", encoding="utf-8")
+            flow = root / "mix.flow"
+            flow.write_text('x = call("a")\ny = call("a")\nreturn y\n', encoding="utf-8")
+
+            counter = Path(tmp) / "n.txt"
+            script = Path(tmp) / "mix_cli.py"
+            script.write_text(
+                "import json, os\n"
+                f"cf = {str(counter)!r}\n"
+                "n = int(open(cf).read()) + 1 if os.path.exists(cf) else 1\n"
+                "open(cf, 'w').write(str(n))\n"
+                "if n == 1:\n"
+                "    print(json.dumps({'result': 'ok1', 'usage': {'input_tokens': 50, 'output_tokens': 10}}))\n"
+                "else:\n"
+                "    print('plain text ok2')\n",
+                encoding="utf-8",
+            )
+            adapter = CLIAdapter("custom", command=[sys.executable, str(script)])
+            report = FlowRunner(
+                tree=scan_skill_tree(root),
+                adapter=adapter,
+                state_dir=Path(tmp) / "state",
+                verbose=False,
+            ).run(flow)
+            self.assertEqual(report.usage_source, "mixed")
+
+    def test_jsonl_usage_sums_events_extracts_thinking_and_enforces_cache_budget(self):
+        """Edge case #4: JSONL streams sum multiple usage events, extract thinking_tokens, and count cache in max_tokens."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            (root / "a").mkdir(parents=True)
+            (root / "a" / "SKILL.md").write_text("---\nname: a\ndescription: a\n---\n# a\n", encoding="utf-8")
+            flow = root / "jsonl.flow"
+            flow.write_text('x = call("a")\ny = call("a")\nreturn y\n', encoding="utf-8")
+
+            fake_codex = Path(tmp) / "fake_codex.py"
+            fake_codex.write_text(
+                "import json\n"
+                "print(json.dumps({'event': 'turn1', 'usage': {'input_tokens': 100, 'output_tokens': 20, 'reasoning_tokens': 300, 'cached_input_tokens': 2000}}))\n"
+                "print(json.dumps({'event': 'turn2', 'result': 'done', 'usage': {'input_tokens': 50, 'output_tokens': 30, 'output_tokens_details': {'reasoning_tokens': 150}, 'cache_creation_input_tokens': 400}}))\n",
+                encoding="utf-8",
+            )
+            adapter = CLIAdapter("custom", command=[sys.executable, str(fake_codex)], json_usage=True)
+            req = AgentRequest(kind="call", skill_ref="a", skill_path=root / "a" / "SKILL.md", skill_content="a", rules=[], inputs={})
+            res = adapter.invoke(req)
+            self.assertEqual(res.usage_source, "api")
+            self.assertEqual(res.tokens_in, 150)
+            self.assertEqual(res.tokens_out, 50)
+            self.assertEqual(res.thinking_tokens, 450)
+            self.assertEqual(res.cache_read_tokens, 2000)
+            self.assertEqual(res.cache_write_tokens, 400)
+
+            # Total tokens after call 1 = 150 + 50 + 450 + 2000 + 400 = 3050 -> must trip max_tokens=1000 before call 2!
+            runner = FlowRunner(
+                tree=scan_skill_tree(root),
+                adapter=adapter,
+                max_tokens=1000,
+                state_dir=Path(tmp) / "state",
+                verbose=False,
+            )
+            with self.assertRaises(BudgetExceededError):
+                runner.run(flow)
+
 
 if __name__ == "__main__":
     unittest.main()
