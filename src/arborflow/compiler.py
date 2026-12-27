@@ -251,8 +251,8 @@ def build_router_markdown(tree: SkillTree, project_root: Path, inline_always: bo
         lines.append("")
 
     lines.append(
-        "> Run workflows with zero-token control flow via `arborflow run <path.flow>`. "
-        "Start with a branch's `_brief.md` for global direction; if deeper `SKILL.md` files are needed, read them **in parallel in a single tool turn**."
+        "> Start with a branch's `_brief.md` for global direction; if deeper `SKILL.md` files are needed, read them **in parallel in a single tool turn**. "
+        "Follow `.flow` files as your step checklist during interactive sessions (do not spawn nested `arborflow run` subprocesses unless the user explicitly asks to execute the CLI runner)."
     )
     lines.append(END_MARKER)
     return "\n".join(lines) + "\n"

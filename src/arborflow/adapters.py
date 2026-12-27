@@ -335,12 +335,23 @@ class CLIAdapter(BaseAdapter):
                         "cache_read_tokens": 0,
                         "cache_write_tokens": 0,
                     }
-                usage["input_tokens"] += int(u.get("input_tokens", 0))
+                raw_in = int(u.get("input_tokens", 0))
+                if "cache_read_input_tokens" in u:
+                    # Anthropic schema: input_tokens excludes cache_read_input_tokens
+                    cached_read = int(u.get("cache_read_input_tokens", 0))
+                    uncached_in = raw_in
+                elif "cached_input_tokens" in u:
+                    # OpenAI / Codex schema: input_tokens includes cached_input_tokens
+                    cached_read = int(u.get("cached_input_tokens", 0))
+                    uncached_in = max(0, raw_in - cached_read)
+                else:
+                    cached_read = 0
+                    uncached_in = raw_in
+
+                usage["input_tokens"] += uncached_in
                 usage["output_tokens"] += int(u.get("output_tokens", 0))
                 usage["thinking_tokens"] += thinking
-                usage["cache_read_tokens"] += int(
-                    u.get("cache_read_input_tokens", u.get("cached_input_tokens", 0))
-                )
+                usage["cache_read_tokens"] += cached_read
                 usage["cache_write_tokens"] += int(u.get("cache_creation_input_tokens", 0))
 
         return text, parsed_data, usage

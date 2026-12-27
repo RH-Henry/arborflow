@@ -144,36 +144,55 @@ python3 scripts/arborflow.py run examples/blender-pipeline/skills/3d/blender/ass
 
 ---
 
-## Live Benchmark: 24 Fresh Agents on a 35-Skill Repo
+## Live Benchmark: 48 Fresh Agents Across Two Models (35-Skill Repo)
 
-We benchmarked **ArborFlow (`7a0a015`)** head-to-head against a **Flat `AGENTS.md`** containing the exact same **35 skills + 8 rules verbatim** (`~1,701` vs `~15,779` estimated startup tokens, **-89.2%**).
+We ran the exact same **35-skill + 8-rule** benchmark (`n = 3` A/B pairs × 4 real-world scenarios, strict A→B / B→A alternation, **zero hints** in user prompts) across **two completely independent models and runtimes**:
 
-- **Setup**: **24 virgin, zero-context agents** (`n = 3` A/B pairs × 4 scenario families, strict A→B / B→A alternation, **Helium Medium**, Ubuntu 24.04 VM, Blender 4.0.2 Cycles CPU, `pytest 9.2`).
-- **Zero hints**: 100% natural user prompts with **no mention** of `AGENTS.md`, `skills/`, `_brief.md`, or ArborFlow.
-- **Zero cheating**: `measured` = real wall-clock time, `pytest`/AST/hidden-test scores, geometry audits, and human double-blind picks; `estimated` = token counts (`chars // 4`).
+1. **GPT-6 Luna (`codex` CLI `0.178`, Windows 11, 24 fresh runs)** — **real `usage_source=api` JSON token counters** (`input`, `cached_input`, `output`, `reasoning`) with ~94% prompt caching.
+2. **Helium Medium (Ubuntu 24.04 VM, 24 fresh runs)** — isolated fresh agents measuring context read (`estimated`), wall-clock time, AST/pytest/hidden-test scores, and double-blind 3D votes.
 
 ![ArborFlow v3 Live Benchmark Results](docs/assets/benchmark_v3.svg)
 
+### 1. GPT-6 Luna / Codex CLI (`usage_source = api`, 12 vs 12 runs)
+
+| Metric (medians across all 12 runs/arm) | ArborFlow (A) | Flat `AGENTS.md` (B) | Delta |
+| :--- | ---: | ---: | :---: |
+| **Gross input tokens** *(measured API)* | **247,796** *(mean 263k)* | 353,912 *(mean 410k)* | **-30.0%** *(mean -35.8%)* |
+| **Uncached input tokens** *(measured API)* | **16,034** | 21,903 | **-26.8%** |
+| **Output tokens** *(measured API)* | **4,343** | 4,887 | **-11.1%** |
+| **Reasoning tokens** *(measured API)* | **522** | 770 | **-32.2%** |
+| **S1 — Repo workflow** *(AST / pytest)* | 5/5 AST, 100% green | 5/5 AST, 100% green | Parity |
+| **S2 — Given workflow** *(4 hidden tests)* | **4/4 median** *(2, 4, 4)* | 3/4 median *(2, 3, 4)* | **A wins** *(+1 pair, 2 ties)* |
+| **S3 — Vague multi-domain prompt** *(0/8)* | 6, 7, 7/8 *(100% pytest)* | **7, 7, 7/8** *(100% pytest)* | Slight edge B |
+| **S4 — Creative 3D** *(double-blind + API)* | **232k in / 149 s** *(1W–1L–1T)* | 472k in / 240 s *(1W–1L–1T)* | **-50.8% tokens, -38% time** |
+
+> **Real-world Codex CLI discovery:** Flat `AGENTS.md` (63 KB for 35 skills) **exceeded Codex CLI's default 32,768-byte instruction limit and got silently truncated** until manually overridden to 100 KB. ArborFlow's compiled router is **6.8 KB** — 5× under the default limit out of the box.
+
+### 2. Helium Medium (Ubuntu 24.04 VM, 12 vs 12 runs)
+
 | Scenario (`n = 3` pairs each) | Context read *(est.)* | Wall-clock median *(meas.)* | Quality / Outcome *(meas.)* | Autonomous routing *(meas.)* |
 | :--- | :---: | :---: | :---: | :---: |
-| **S1 — Repo workflow**<br>*(FastAPI CRUD + pytest)* | **5,542** vs 15,779<br>(**-64.9%**) | **67.0 s** vs 77.0 s<br>(**-10.0 s / -13%**) | **5/5** AST both<br>100% pytest green | **3/3** `_brief.md`<br>1.00 recall / 1.00 prec. |
-| **S2 — Given workflow**<br>*(4-step bugfix + 4 hidden tests)* | **5,683** vs 15,779<br>(**-64.0%**) | 74.0 s vs **70.0 s**<br>*(avg: 69.7 s vs 70.3 s)* | **4/4** hidden tests both<br>diff: 263 L vs **244 L** | **3/3** `_brief.md` + `fix.flow`<br>1.00 recall / 0.89 prec. |
-| **S3 — Vague prompt**<br>*(Prod billing webhook, no steps)* | **7,340** vs 15,779<br>(**-53.5%**) | **78.0 s** vs 91.0 s<br>(**-13.0 s / -14%**) | **8/8** prod checks both<br>100% pytest green | **3/3** dual `_brief.md` *(API + DevOps)*<br>1.00 recall / 1.00 prec. |
-| **S4 — Creative 3D Cycles**<br>*(Double-blind human vote, 3 scenes)* | **5,002** vs 15,779<br>(**-68.3%**) | 352 s vs 339 s<br>*(parallel, indicative)* | **ArborFlow wins 2–1** *(close)*<br>0 n-gons & 0 violations both | **3/3** `_brief.md` + `asset.flow` |
+| **S1 — Repo workflow** *(FastAPI CRUD)* | **5,542** vs 15,779 (**-64.9%**) | **67.0 s** vs 77.0 s (**-13%**) | **5/5** AST both, 100% pytest | **3/3** `_brief.md` (1.00/1.00) |
+| **S2 — Given workflow** *(4 hidden tests)* | **5,683** vs 15,779 (**-64.0%**) | 74.0 s vs **70.0 s** *(avg 69.7 vs 70.3)* | **4/4** hidden both | **3/3** `_brief.md` + `fix.flow` |
+| **S3 — Vague prompt** *(Billing webhook)* | **7,340** vs 15,779 (**-53.5%**) | **78.0 s** vs 91.0 s (**-14%**) | **8/8** checks both, 100% pytest | **3/3** dual `_brief.md` (1.00/1.00) |
+| **S4 — Creative 3D** *(double-blind)* | **5,002** vs 15,779 (**-68.3%**) | 352 s vs 339 s *(parallel)* | **ArborFlow wins 2–1** *(close)* | **3/3** `_brief.md` + `asset.flow` |
 
 ### Real test renders (Headless Blender 4.0 Cycles CPU)
 
-From our earlier blind A/B field test (`n = 1`, 13-skill studio repo, `-77.1%` startup tokens, `-13.4%` wall-clock time, `0` n-gons on both) — seeing Run B's slightly more cinematic framing is what motivated building the domain-adapted `3d/blender/_brief.md` that later flipped the 3-scene double-blind benchmark (**S4**) from **0–3** to **2–1**:
+From our earlier blind A/B field test (`n = 1`, 13-skill studio repo, `-77.1%` startup tokens, `-13.4%` wall-clock time, `0` n-gons on both) — seeing Run B's slightly more cinematic framing is what motivated building the domain-adapted `3d/blender/_brief.md` that later flipped double-blind 3D (**S4**) from **0–3** to **3W–2L–1T** across both models:
 
 | Run A — ArborFlow Project (Blind) | Run B — Flat `AGENTS.md` Project (Control) |
 | :---: | :---: |
 | ![Patagonia sunrise rendered in Blender 4.0 Cycles with ArborFlow](docs/assets/patagonia_arborflow.png) | ![Patagonia sunrise rendered in Blender 4.0 Cycles with flat AGENTS.md](docs/assets/patagonia_flat.png) |
 
 ### Key findings & honest trade-offs
-- **100% spontaneous `_brief.md` adoption (`12/12`)**: with zero hints in user prompts, every ArborFlow agent read `_brief.md` first — including on **S3**, where all 3 agents spontaneously planned across **two domains** (`backend/api` + `devops/cloud`) with `1.00` recall and `1.00` precision.
-- **Before vs After `_brief.md` (v2.1 → v3)**: before `_brief.md` + parallel reads existed, ArborFlow had a **`+15 s` latency penalty** on S1 and lost **0–3** in double-blind 3D renders. Commit `7a0a015` flipped S1 to **-10.0 s faster** and S4 to **2–1** (winning Canyon & Iceland, close loss on Highlands).
-- **Crash recovery verified (`exit 1` & `SIGKILL`)**: killing step 4/6 of a `.flow` never poisoned the checkpoint; `--resume` replayed steps 1–3 in **0 tokens** (`cached_replays = 3`) and finished cleanly.
-- **Where Flat still ties or wins**: on **S2** (every step already dictated in the user prompt), both hit `4/4` on hidden tests with identical average speed (`69.7 s` vs `70.3 s`), while Flat was slightly faster in median (`70 s` vs `74 s`) and produced a slightly shorter diff (`244` vs `263` lines). And on tiny repos (< 10 skills, no loops), a plain `AGENTS.md` is simpler and fine.
+- **Real API savings survive ~94% prompt caching**: on GPT-6 Luna (`usage_source=api`), ArborFlow still cut **-30.0% gross input**, **-26.8% uncached input**, **-11.1% output**, and **-32.2% reasoning tokens**.
+- **Spontaneous `_brief.md` adoption (`20/21` = 95.2%)**: with zero hints in user prompts, Helium read `_brief.md` in `12/12` runs and GPT-6 Luna in `8/9` S1–S3 runs.
+- **Crash recovery verified on live `codex` CLI (`T4`)**: `--adapter codex --json-usage --resume` replayed step 1 in **0 tokens** and reported `usage_source=api`. (Hitting the old `100,000`-token default cap on T4 led us to fix OpenAI `cached_input_tokens` double-counting in `adapters.py` and raise the default cap to `500,000`.)
+- **Honest caveats (where Flat still ties or wins)**:
+  - On **GPT-6 Luna S1–S3**, ArborFlow had a higher median wall-clock time (`~445 s` vs `~135 s`, a `+300 s` jump on 2/3 runs) *despite using fewer input, output, and reasoning tokens* — we added an explicit guardrail in compiled `AGENTS.md` instructing interactive sessions to treat `.flow` as a checklist and never spawn nested `arborflow run` subprocesses.
+  - On **Helium S2** (explicit prompt-dictated steps), Flat was slightly faster in median (`70 s` vs `74 s`) and slightly shorter in diff (`244` vs `263` lines); on **GPT-6 Luna S3**, Flat edged quality `7,7,7/8` vs `6,7,7/8`.
+  - On tiny repos (< 10 skills, no multi-step loops), a plain `AGENTS.md` is simpler and fine.
 
 ---
 
@@ -229,7 +248,7 @@ arborflow run path/to/asset.flow --adapter custom --cmd "my-cli {prompt}"
 
 ## `.flow` Language Quick Reference
 
-`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access; default anti-burn caps: `max_calls=25`, `max_tokens=100,000`, `max_loop_iters=50`; pass `--continuous` for explicit continuous-improvement loops).
+`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access; default anti-burn caps: `max_calls=25`, `max_tokens=500,000`, `max_loop_iters=50`; pass `--continuous` for explicit continuous-improvement loops).
 
 - **0-token control flow**: untyped variables, `f"..."`, lists, dicts, math, `if`/`elif`/`else`, `for`, `while`, `break`, `continue`, `return`, `input("key", default)`, `use("rule.md")`, `gate("Approve?")`, `log("...")`, `run_flow("sub.flow")`, `shell("cmd")` *(opt-in via `--allow-shell`)*.
 - **Agent calls with per-step model routing**:

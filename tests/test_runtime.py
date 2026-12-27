@@ -317,7 +317,7 @@ class TestRuntime(unittest.TestCase):
             fake_codex = Path(tmp) / "fake_codex.py"
             fake_codex.write_text(
                 "import json\n"
-                "print(json.dumps({'event': 'turn1', 'usage': {'input_tokens': 100, 'output_tokens': 20, 'reasoning_tokens': 300, 'cached_input_tokens': 2000}}))\n"
+                "print(json.dumps({'event': 'turn1', 'usage': {'input_tokens': 2100, 'output_tokens': 20, 'reasoning_tokens': 300, 'cached_input_tokens': 2000}}))\n"
                 "print(json.dumps({'event': 'turn2', 'result': 'done', 'usage': {'input_tokens': 50, 'output_tokens': 30, 'output_tokens_details': {'reasoning_tokens': 150}, 'cache_creation_input_tokens': 400}}))\n",
                 encoding="utf-8",
             )
@@ -325,6 +325,7 @@ class TestRuntime(unittest.TestCase):
             req = AgentRequest(kind="call", skill_ref="a", skill_path=root / "a" / "SKILL.md", skill_content="a", rules=[], inputs={})
             res = adapter.invoke(req)
             self.assertEqual(res.usage_source, "api")
+            # turn1: 2100 - 2000 cached = 100 uncached; turn2: 50 uncached -> 150 total uncached
             self.assertEqual(res.tokens_in, 150)
             self.assertEqual(res.tokens_out, 50)
             self.assertEqual(res.thinking_tokens, 450)
