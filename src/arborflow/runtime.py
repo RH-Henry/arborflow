@@ -92,7 +92,7 @@ class FlowRunner:
         allow_shell: bool = False,
         max_loop_iters: int = 50,
         max_calls: Optional[int] = 25,
-        max_tokens: Optional[int] = 500000,
+        max_tokens: Optional[int] = None,
         continuous: bool = False,
         state_dir: Optional[Path] = None,
         run_id: Optional[str] = None,

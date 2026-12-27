@@ -8,7 +8,7 @@ description: Organize scattered LLM skills into a hierarchical folder tree (proj
 Use this skill in **three situations**:
 1. **During planning**: Turn a complex multi-step plan into a clean, inspectable `.flow` pipeline (choosing `tier="pro"` for hard reasoning steps, `tier="fast"` for lightweight checks, `parallel()` for independent work, and `gate()` for human sign-off).
 2. **Organizing skills (project or global)**: Structure flat instructions into `skills/` (for one project) or `~/.arborflow/skills/` (with `--global` for all projects) and sync compact routers to `AGENTS.md`, `CLAUDE.md`, and Cursor.
-3. **Installing/updating skills & executing workflows**: Run `arborflow add`, `check`, `sync`, `stats`, and `run` with anti-burn caps (`--max-calls 25`, `--max-tokens 100000`, or `--continuous` when explicitly requested).
+3. **Installing/updating skills & executing workflows**: Run `arborflow add`, `check`, `sync`, `stats`, and `run` with anti-burn caps (`--max-calls 25`, optional `--max-tokens N`, or `--continuous` when explicitly requested).
 
 Zero external dependencies (pure Python 3.10+ stdlib). Run the bundled CLI via:
 
@@ -45,7 +45,7 @@ Every time you install a skill from GitHub/local disk or author a new skill insi
   ok = check("3d/blender/2.topology", criteria="0 n-gons", output=plan, tier="fast")
   ```
 - **Anti-burn safety caps (on by default)**:
-  - `--max-calls 25` (default) and `--max-tokens 100000` (default) stop cleanly and save a checkpoint before burning quota.
+  - `--max-calls 25` (default) stops cleanly and saves a checkpoint before burning quota; pass `--max-tokens N` if you also want a hard token cap.
   - Pass `--continuous` (or `--max-calls 0`) **only** when the user explicitly requests a continuous-improvement loop.
 
 ---

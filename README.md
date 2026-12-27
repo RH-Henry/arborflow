@@ -188,7 +188,7 @@ From our earlier blind A/B field test (`n = 1`, 13-skill studio repo, `-77.1%` s
 ### Key findings & honest trade-offs
 - **Real API savings survive ~94% prompt caching**: on GPT-6 Luna (`usage_source=api`), ArborFlow still cut **-30.0% gross input**, **-26.8% uncached input**, **-11.1% output**, and **-32.2% reasoning tokens**.
 - **Spontaneous `_brief.md` adoption (`20/21` = 95.2%)**: with zero hints in user prompts, Helium read `_brief.md` in `12/12` runs and GPT-6 Luna in `8/9` S1–S3 runs.
-- **Crash recovery verified on live `codex` CLI (`T4`)**: `--adapter codex --json-usage --resume` replayed step 1 in **0 tokens** and reported `usage_source=api`. (Hitting the old `100,000`-token default cap on T4 led us to fix OpenAI `cached_input_tokens` double-counting in `adapters.py` and raise the default cap to `500,000`.)
+- **Crash recovery verified on live `codex` CLI (`T4`)**: `--adapter codex --json-usage --resume` replayed step 1 in **0 tokens** and reported `usage_source=api`. (Hitting the old `100,000`-token default cap on T4 led us to fix OpenAI `cached_input_tokens` double-counting in `adapters.py` and make `--max-tokens` opt-in by default.)
 - **Honest caveats (where Flat still ties or wins)**:
   - On **GPT-6 Luna S1–S3**, ArborFlow had a higher median wall-clock time (`~445 s` vs `~135 s`, a `+300 s` jump on 2/3 runs) *despite using fewer input, output, and reasoning tokens* — we added an explicit guardrail in compiled `AGENTS.md` instructing interactive sessions to treat `.flow` as a checklist and never spawn nested `arborflow run` subprocesses.
   - On **Helium S2** (explicit prompt-dictated steps), Flat was slightly faster in median (`70 s` vs `74 s`) and slightly shorter in diff (`244` vs `263` lines); on **GPT-6 Luna S3**, Flat edged quality `7,7,7/8` vs `6,7,7/8`.
@@ -248,7 +248,7 @@ arborflow run path/to/asset.flow --adapter custom --cmd "my-cli {prompt}"
 
 ## `.flow` Language Quick Reference
 
-`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access; default anti-burn caps: `max_calls=25`, `max_tokens=500,000`, `max_loop_iters=50`; pass `--continuous` for explicit continuous-improvement loops).
+`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access; default anti-burn caps: `max_calls=25`, `max_loop_iters=50`, plus opt-in `--max-tokens N`; pass `--continuous` for explicit continuous-improvement loops).
 
 - **0-token control flow**: untyped variables, `f"..."`, lists, dicts, math, `if`/`elif`/`else`, `for`, `while`, `break`, `continue`, `return`, `input("key", default)`, `use("rule.md")`, `gate("Approve?")`, `log("...")`, `run_flow("sub.flow")`, `shell("cmd")` *(opt-in via `--allow-shell`)*.
 - **Agent calls with per-step model routing**:

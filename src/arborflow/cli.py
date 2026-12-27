@@ -323,7 +323,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--auto-approve", action="store_true", help="Auto-approve human gate() prompts")
     p_run.add_argument("--allow-shell", action="store_true", help="Enable shell() calls inside .flow")
     p_run.add_argument("--max-calls", type=int, default=25, help="Max LLM calls per run (default: 25, 0=unlimited)")
-    p_run.add_argument("--max-tokens", type=int, default=500000, help="Max total tokens per run (default: 500000, 0=unlimited)")
+    p_run.add_argument("--max-tokens", type=int, default=0, help="Optional max total tokens per run (default: 0=unlimited)")
     p_run.add_argument("--continuous", action="store_true", help="Explicitly disable loop/call/token caps for continuous improvement loops")
     p_run.add_argument("--json-usage", action="store_true", help="Request JSON output from claude/codex CLIs to record exact API token & cache usage")
     p_run.add_argument("--run-id", default=None, help="Custom run ID for checkpointing")
