@@ -5,13 +5,13 @@
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey.svg)](LICENSE)
 
-**Stop paying an LLM to run `for` loops — and stop stuffing 30+ skills into a flat `AGENTS.md`.**
+**Deterministic, 0-token agent orchestration — stop paying an LLM to run `for` loops.**
 
-ArborFlow organizes your AI agent skills into a normal folder tree, compiles domain-adapted `_brief.md` overviews + tiny routers for `AGENTS.md`, `CLAUDE.md`, and Cursor, and executes multi-step `.flow` workflows locally in **0 tokens** (loops, conditionals, parallel calls, approval gates, crash checkpoints) — waking your agent (`claude`, `codex`, `gemini`, or any CLI) only when a step actually needs intelligence.
+Native skill loaders (`SKILL.md`, `.claude/skills/`, `.cursor/rules/`) help an agent lazy-load a single file, but they don't give you **deterministic control flow**. ArborFlow pairs a **0-token Python-like `.flow` runtime** (bounded loops, conditionals, `parallel()` fan-out, human `gate()` approvals, crash-proof `--resume` checkpoints, per-step `fast|balanced|pro` model routing) with a **hierarchical skill tree** that compiles domain-adapted `_brief.md` overviews and tiny routers for `AGENTS.md`, `CLAUDE.md`, and Cursor.
 
-- **Zero dependencies** (pure Python 3.10+ standard library)
-- **One source of truth** synced across `AGENTS.md`, `CLAUDE.md`, and `.cursor/rules/arborflow.mdc`
-- **Built-in safety** (sandboxed AST parser, `--max-calls` / `--max-tokens` anti-burn caps, 0-token `--resume` checkpoints)
+- **Deterministic control flow in 0 tokens** — variables, `for`/`while`/`if`, `parallel()`, and `gate()` run locally in Python's sandboxed `ast`; your agent (`claude`, `codex`, `gemini`, or any CLI) only wakes up when a step needs intelligence
+- **Zero dependencies** — pure Python 3.10+ standard library, one source of truth synced to `AGENTS.md`, `CLAUDE.md`, and Cursor
+- **Battle-tested across 48 fresh runs** — see all model reports in [`benchmarks/`](benchmarks/)
 
 ![How ArborFlow Works](docs/assets/how_it_works.svg)
 
@@ -146,6 +146,8 @@ python3 scripts/arborflow.py run examples/blender-pipeline/skills/3d/blender/ass
 
 ## Live Benchmark: 48 Fresh Agents Across Two Models (35-Skill Repo)
 
+> Full per-model reports and the reproducible zero-cheat protocol live in **[`benchmarks/`](benchmarks/)** ([`gpt-6-luna`](benchmarks/gpt-6-luna/v3-35-skills.md) · [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md) · [`PROTOCOL.md`](benchmarks/PROTOCOL.md)). PRs for new models and native lazy-skill baselines are welcome!
+
 We ran the exact same **35-skill + 8-rule** benchmark (`n = 3` A/B pairs × 4 real-world scenarios, strict A→B / B→A alternation, **zero hints** in user prompts) across **two completely independent models and runtimes**:
 
 1. **GPT-6 Luna (`codex` CLI `0.178`, Windows 11, 24 fresh runs)** — **real `usage_source=api` JSON token counters** (`input`, `cached_input`, `output`, `reasoning`) with ~94% prompt caching.
@@ -212,12 +214,12 @@ python3 scripts/arborflow.py stats --root examples/studio-workspace/skills
 
 ## Comparison
 
-| Capability | Flat `AGENTS.md` | Flat `skills/*` | **ArborFlow** |
+| Capability | Flat `AGENTS.md` | Native lazy `skills/*` | **ArborFlow** |
 | :--- | :---: | :---: | :---: |
-| Startup context stays tiny at 35–50+ skills | No | Partial | **Yes (branch router)** |
-| Permanent rules never forgotten (`always-on/` + `_always.md`) | Manual | No | **Inlined + inherited** |
+| Startup context stays tiny at 35–50+ skills | No | Yes | **Yes (branch router)** |
+| Permanent rules never forgotten (`always-on/` + `_always.md`) | Manual | Partial | **Inlined + inherited** |
 | Holistic branch context in 1 read (`_brief.md`) | No | No | **Auto-compiled by domain** |
-| Control flow (`for`, `while`, `if`, variables) in 0 tokens | No | No | **Yes (`.flow` runtime)** |
+| Deterministic control flow (`for`, `while`, `if`, vars) in 0 tokens | No | No | **Yes (`.flow` runtime)** |
 | Parallel steps & human approval gates | Prose only | No | **`parallel()` & `gate()`** |
 | Resume after crash / quota limit without paying twice | No | No | **`--resume <run_id>`** |
 | Per-step model & tier routing (`fast` / `balanced` / `pro`) | No | No | **Built-in** |
@@ -262,10 +264,16 @@ Full AI authoring instructions live in [`SKILL.md`](SKILL.md).
 
 ---
 
-## Development
+## Development & Contributing
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-MIT License — PRs, issues, and workflow templates welcome.
+### Contribute Benchmarks & Pull Requests
+We actively welcome PRs — especially **independent benchmarks on new models** (Claude, Gemini, Qwen, DeepSeek, etc.) and **3-arm comparisons against native lazy skill loading** (`.claude/skills/`, `.codex/skills/`, `.cursor/rules/`):
+
+- Browse all model reports in **[`benchmarks/`](benchmarks/)** (organized by model: [`gpt-6-luna`](benchmarks/gpt-6-luna/v3-35-skills.md), [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md)).
+- Follow the zero-cheat **[Benchmark Protocol](benchmarks/PROTOCOL.md)**, add your report under `benchmarks/<model-slug>/`, update `benchmarks/README.md`, and open a Pull Request.
+
+MIT License — PRs, issues, benchmarks, and `.flow` templates welcome.
