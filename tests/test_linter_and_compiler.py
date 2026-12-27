@@ -41,20 +41,27 @@ class TestLinterAndCompiler(unittest.TestCase):
             self.assertIn("AF102", codes)
 
     def test_sync_preserves_user_content_and_computes_savings(self):
-        tree = scan_skill_tree(EXAMPLE_SKILLS)
+        import shutil
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
+            skills_copy = project / "skills"
+            shutil.copytree(EXAMPLE_SKILLS, skills_copy)
+            tree = scan_skill_tree(skills_copy)
             agents_md = project / "AGENTS.md"
             agents_md.write_text("# My Custom Notes\n\nKeep this untouched.\n", encoding="utf-8")
 
             written = sync_targets(tree, project, targets=("agents", "claude", "cursor"))
-            self.assertEqual(len(written), 3)
+            # 1 creative _brief.md (3d/blender) + 3 router targets
+            self.assertEqual(len(written), 4)
+            self.assertTrue((skills_copy / "3d" / "blender" / "_brief.md").is_file())
 
             content = agents_md.read_text(encoding="utf-8")
             self.assertIn("Keep this untouched.", content)
             self.assertIn("<!-- arborflow:start -->", content)
             self.assertIn("Always use metric units", content)
+            self.assertIn("3d/blender/_brief.md", content)
             self.assertIn("3d/blender/asset.flow", content)
+            self.assertIn("in parallel in a single tool turn", content)
 
             # Re-running sync should be idempotent
             sync_targets(tree, project, targets=("agents",))
@@ -63,6 +70,34 @@ class TestLinterAndCompiler(unittest.TestCase):
             report = compute_token_report(tree, project)
             self.assertGreater(report.flat_tokens, 0)
             self.assertGreater(report.router_tokens, 0)
+
+    def test_creative_brief_generated_only_for_creative_branches(self):
+        import shutil
+        studio_skills = Path(__file__).resolve().parent.parent / "examples" / "studio-workspace" / "skills"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            skills_copy = project / "skills"
+            shutil.copytree(studio_skills, skills_copy)
+            tree = scan_skill_tree(skills_copy)
+
+            sync_targets(tree, project, targets=("agents",))
+            # Creative branch gets _brief.md
+            self.assertTrue((skills_copy / "3d" / "blender" / "_brief.md").is_file())
+            brief_text = (skills_copy / "3d" / "blender" / "_brief.md").read_text(encoding="utf-8")
+            self.assertIn("Holistic Creative Direction", brief_text)
+            self.assertIn("Blender 4.2+", brief_text)
+
+            # Technical branches MUST NOT get _brief.md
+            self.assertFalse((skills_copy / "backend" / "api" / "_brief.md").exists())
+            self.assertFalse((skills_copy / "devops" / "deploy" / "_brief.md").exists())
+
+            # Explicit `mode: technical` opts out a creative branch
+            (skills_copy / "3d" / "blender" / "_always.md").write_text(
+                "---\nmode: technical\n---\n# Technical override\n", encoding="utf-8"
+            )
+            (skills_copy / "3d" / "blender" / "_brief.md").unlink()
+            sync_targets(scan_skill_tree(skills_copy), project, targets=("agents",))
+            self.assertFalse((skills_copy / "3d" / "blender" / "_brief.md").exists())
 
     def test_graph_outputs_ascii_and_mermaid(self):
         tree = scan_skill_tree(EXAMPLE_SKILLS)
