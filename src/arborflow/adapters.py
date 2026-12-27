@@ -76,6 +76,15 @@ class AgentRequest:
         return "\n\n---\n\n".join(sections)
 
 
+class AdapterExecutionError(RuntimeError):
+    """Raised when an external agent CLI crashes, times out, or exits non-zero (never checkpointed)."""
+
+    def __init__(self, message: str, returncode: Optional[int] = None, stderr: str = ""):
+        super().__init__(message)
+        self.returncode = returncode
+        self.stderr = stderr
+
+
 @dataclass
 class AgentResult:
     ok: bool
@@ -83,6 +92,9 @@ class AgentResult:
     data: Dict[str, Any] = field(default_factory=dict)
     tokens_in: int = 0
     tokens_out: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    usage_source: str = "estimated"  # "api" or "estimated"
     cached: bool = False
 
     def __bool__(self) -> bool:
@@ -107,6 +119,9 @@ class AgentResult:
             "data": self.data,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "usage_source": self.usage_source,
             "cached": self.cached,
         }
 
@@ -118,6 +133,9 @@ class AgentResult:
             data=dict(raw.get("data", {})),
             tokens_in=int(raw.get("tokens_in", 0)),
             tokens_out=int(raw.get("tokens_out", 0)),
+            cache_read_tokens=int(raw.get("cache_read_tokens", 0)),
+            cache_write_tokens=int(raw.get("cache_write_tokens", 0)),
+            usage_source=str(raw.get("usage_source", "estimated")),
             cached=True,
         )
 
@@ -222,12 +240,19 @@ CLI_PRESETS: Dict[str, List[str]] = {
 class CLIAdapter(BaseAdapter):
     """Invokes an external agent CLI (claude, codex, gemini, or custom command)."""
 
-    def __init__(self, name: str, command: Optional[List[str]] = None, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        command: Optional[List[str]] = None,
+        timeout: int = 300,
+        json_usage: bool = False,
+    ):
         self.name = name
         self.command = command or CLI_PRESETS.get(name)
         if not self.command:
             raise ValueError(f"Unknown CLI adapter '{name}'. Use claude, codex, gemini, or --cmd.")
         self.timeout = timeout
+        self.json_usage = json_usage
 
     def build_command(self, req: AgentRequest, prompt: str) -> List[str]:
         base = list(self.command)
@@ -238,9 +263,13 @@ class CLIAdapter(BaseAdapter):
                 base.extend(["--model", resolved_model])
             if req.effort:
                 base.extend(["--effort", req.effort])
+            if self.json_usage and "--output-format" not in base:
+                base.extend(["--output-format", "json"])
         elif self.name == "codex":
             if resolved_model:
                 base.extend(["--model", resolved_model])
+            if self.json_usage and "--json" not in base:
+                base.append("--json")
         elif self.name == "gemini":
             if resolved_model:
                 # gemini -m <model> -p <prompt>
@@ -249,6 +278,53 @@ class CLIAdapter(BaseAdapter):
         if any("{prompt}" in part for part in base):
             return [part.replace("{prompt}", prompt) for part in base]
         return base + [prompt]
+
+    @staticmethod
+    def _parse_json_payload(raw_output: str) -> tuple[str, Dict[str, Any], Optional[Dict[str, int]]]:
+        """Extract text, extra dict data, and real API usage counts from JSON or JSONL CLI output."""
+        text = raw_output
+        parsed_data: Dict[str, Any] = {}
+        usage: Optional[Dict[str, int]] = None
+
+        candidates: List[Dict[str, Any]] = []
+        stripped = raw_output.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                obj = json.loads(stripped)
+                if isinstance(obj, dict):
+                    candidates.append(obj)
+            except json.JSONDecodeError:
+                pass
+        else:
+            # Handle JSONL streams (e.g. `codex exec --json`)
+            for line in stripped.splitlines():
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            candidates.append(obj)
+                    except json.JSONDecodeError:
+                        continue
+
+        for obj in candidates:
+            parsed_data.update(obj)
+            if isinstance(obj.get("result"), str):
+                text = obj["result"].strip()
+            elif isinstance(obj.get("text"), str) and not isinstance(obj.get("result"), str):
+                text = obj["text"].strip()
+            u = obj.get("usage")
+            if isinstance(u, dict) and ("input_tokens" in u or "output_tokens" in u):
+                usage = {
+                    "input_tokens": int(u.get("input_tokens", 0)),
+                    "output_tokens": int(u.get("output_tokens", 0)),
+                    "cache_read_tokens": int(
+                        u.get("cache_read_input_tokens", u.get("cached_input_tokens", 0))
+                    ),
+                    "cache_write_tokens": int(u.get("cache_creation_input_tokens", 0)),
+                }
+
+        return text, parsed_data, usage
 
     def invoke(self, req: AgentRequest) -> AgentResult:
         prompt = req.render_prompt()
@@ -265,15 +341,29 @@ class CLIAdapter(BaseAdapter):
                 check=False,
             )
         except FileNotFoundError as exc:
-            raise RuntimeError(
+            raise AdapterExecutionError(
                 f"Agent CLI '{cmd[0]}' was not found on PATH. Install it or use --adapter mock / --adapter dry-run."
             ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise AdapterExecutionError(
+                f"Agent CLI '{cmd[0]}' timed out after {self.timeout}s on skill '{req.skill_ref}'."
+            ) from exc
 
-        output = (proc.stdout or "").strip()
-        if proc.returncode != 0 and not output:
-            output = (proc.stderr or "").strip() or f"Command exited with code {proc.returncode}"
+        raw_stdout = (proc.stdout or "").strip()
+        raw_stderr = (proc.stderr or "").strip()
 
-        ok = proc.returncode == 0
+        # CRITICAL: Never silently checkpoint a crashed/killed/failed subprocess.
+        if proc.returncode != 0:
+            detail = raw_stderr or raw_stdout or f"exit code {proc.returncode}"
+            raise AdapterExecutionError(
+                f"Agent CLI '{cmd[0]}' failed on '{req.skill_ref}' (returncode={proc.returncode}): {detail}",
+                returncode=proc.returncode,
+                stderr=raw_stderr,
+            )
+
+        output, parsed_data, api_usage = self._parse_json_payload(raw_stdout)
+
+        ok = True
         if req.kind == "check" and output:
             first_line = output.splitlines()[0].strip().upper()
             if first_line.startswith("FAIL"):
@@ -286,13 +376,19 @@ class CLIAdapter(BaseAdapter):
             "adapter": self.name,
             "model": resolve_model(self.name, model=req.model, tier=req.tier),
         }
-        if output.startswith("{") and output.endswith("}"):
-            try:
-                parsed = json.loads(output)
-                if isinstance(parsed, dict):
-                    data.update(parsed)
-            except json.JSONDecodeError:
-                pass
+        data.update(parsed_data)
+
+        if api_usage is not None:
+            return AgentResult(
+                ok=ok,
+                text=output,
+                data=data,
+                tokens_in=api_usage["input_tokens"],
+                tokens_out=api_usage["output_tokens"],
+                cache_read_tokens=api_usage["cache_read_tokens"],
+                cache_write_tokens=api_usage["cache_write_tokens"],
+                usage_source="api",
+            )
 
         return AgentResult(
             ok=ok,
@@ -300,6 +396,7 @@ class CLIAdapter(BaseAdapter):
             data=data,
             tokens_in=t_in,
             tokens_out=estimate_tokens(output),
+            usage_source="estimated",
         )
 
 
@@ -308,6 +405,7 @@ def build_adapter(
     custom_cmd: Optional[str] = None,
     mock_script: Optional[Dict[str, Any]] = None,
     timeout: int = 300,
+    json_usage: bool = False,
 ) -> BaseAdapter:
     if adapter_name == "dry-run":
         return DryRunAdapter()
@@ -316,7 +414,7 @@ def build_adapter(
     if adapter_name == "custom":
         if not custom_cmd:
             raise ValueError("--adapter custom requires --cmd '<command>'")
-        return CLIAdapter("custom", command=shlex.split(custom_cmd), timeout=timeout)
+        return CLIAdapter("custom", command=shlex.split(custom_cmd), timeout=timeout, json_usage=json_usage)
     if adapter_name in CLI_PRESETS:
-        return CLIAdapter(adapter_name, timeout=timeout)
+        return CLIAdapter(adapter_name, timeout=timeout, json_usage=json_usage)
     raise ValueError(f"Unsupported adapter '{adapter_name}'. Choose from: mock, dry-run, claude, codex, gemini, custom.")

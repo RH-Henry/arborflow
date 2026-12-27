@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import operator
 import subprocess
@@ -49,6 +50,9 @@ class RunReport:
     cached_replays: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    usage_source: str = "estimated"
     return_value: Any = None
     logs: List[str] = field(default_factory=list)
     state_file: Optional[Path] = None
@@ -114,27 +118,36 @@ class FlowRunner:
         self.env: Dict[str, Any] = {}
         self.extra_rules: List[Path] = []
         self._step_counter = 0
+        self._subflow_counter = 0
         self._checkpoints: Dict[str, Dict[str, Any]] = {}
         self._current_flow_path: Optional[Path] = None
+        self._flow_sha256: str = ""
         self._report: Optional[RunReport] = None
 
     def run(self, flow_path: Path) -> RunReport:
         flow_path = flow_path.resolve()
         self._current_flow_path = flow_path
         source = flow_path.read_text(encoding="utf-8")
+        self._flow_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
         inspection = parse_flow(source, path=flow_path)
 
         state_file = self.state_dir / f"{self.run_id}.json"
-        if self.resume and state_file.is_file():
-            saved = json.loads(state_file.read_text(encoding="utf-8"))
-            self._checkpoints = dict(saved.get("checkpoints", {}))
-
         self._report = RunReport(
             run_id=self.run_id,
             flow_path=flow_path,
             adapter=self.adapter.name,
             state_file=state_file,
         )
+
+        if self.resume and state_file.is_file():
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+            saved_hash = saved.get("flow_sha256")
+            if saved_hash and saved_hash != self._flow_sha256:
+                self._emit(
+                    f"[warn] '{flow_path.name}' changed since checkpoint (was {saved_hash}, now {self._flow_sha256}). "
+                    "Positional step keys may shift."
+                )
+            self._checkpoints = dict(saved.get("checkpoints", {}))
 
         try:
             self._exec_block(inspection.tree.body)
@@ -151,6 +164,7 @@ class FlowRunner:
         payload = {
             "run_id": self.run_id,
             "flow": str(self._current_flow_path),
+            "flow_sha256": self._flow_sha256,
             "adapter": self.adapter.name,
             "checkpoints": self._checkpoints,
             "stats": {
@@ -159,6 +173,9 @@ class FlowRunner:
                 "cached_replays": self._report.cached_replays,
                 "tokens_in": self._report.tokens_in,
                 "tokens_out": self._report.tokens_out,
+                "cache_read_tokens": self._report.cache_read_tokens,
+                "cache_write_tokens": self._report.cache_write_tokens,
+                "usage_source": self._report.usage_source,
             },
         }
         self._report.state_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -396,25 +413,44 @@ class FlowRunner:
             sub_path = self.tree.resolve_skill(str(args[0]), relative_to=self._current_flow_path)
             if not sub_path:
                 raise FlowRuntimeError(f"Sub-flow not found: '{args[0]}'")
+            assert self._report is not None
+            self._subflow_counter += 1
+            remaining_calls = (
+                None
+                if self.max_calls is None
+                else max(0, self.max_calls - self._report.agent_calls)
+            )
+            remaining_tokens = (
+                None
+                if self.max_tokens is None
+                else max(0, self.max_tokens - (self._report.tokens_in + self._report.tokens_out))
+            )
             sub_runner = FlowRunner(
                 tree=self.tree,
                 adapter=self.adapter,
                 inputs={**self.inputs, **kwargs},
                 auto_approve=self.auto_approve,
                 allow_shell=self.allow_shell,
-                max_loop_iters=self.max_loop_iters,
+                max_loop_iters=self.max_loop_iters or 50,
+                max_calls=remaining_calls,
+                max_tokens=remaining_tokens,
+                continuous=self.continuous,
                 state_dir=self.state_dir,
-                run_id=f"{self.run_id}_sub",
+                run_id=f"{self.run_id}_sub{self._subflow_counter}_{sub_path.stem}",
                 resume=self.resume,
                 gate_handler=self.gate_handler,
                 verbose=self.verbose,
             )
             sub_report = sub_runner.run(sub_path)
-            assert self._report is not None
             self._report.control_ops += sub_report.control_ops
             self._report.agent_calls += sub_report.agent_calls
+            self._report.cached_replays += sub_report.cached_replays
             self._report.tokens_in += sub_report.tokens_in
             self._report.tokens_out += sub_report.tokens_out
+            self._report.cache_read_tokens += sub_report.cache_read_tokens
+            self._report.cache_write_tokens += sub_report.cache_write_tokens
+            if sub_report.usage_source == "api":
+                self._report.usage_source = "api"
             return sub_report.return_value
 
         # Pure helper functions (0 tokens)
@@ -527,6 +563,10 @@ class FlowRunner:
         self._report.agent_calls += 1
         self._report.tokens_in += result.tokens_in
         self._report.tokens_out += result.tokens_out
+        self._report.cache_read_tokens += result.cache_read_tokens
+        self._report.cache_write_tokens += result.cache_write_tokens
+        if result.usage_source == "api":
+            self._report.usage_source = "api"
         self._checkpoints[step_key] = result.to_dict()
         self._save_state()
         return result
@@ -574,6 +614,10 @@ class FlowRunner:
                     self._report.agent_calls += 1
                     self._report.tokens_in += res.tokens_in
                     self._report.tokens_out += res.tokens_out
+                    self._report.cache_read_tokens += res.cache_read_tokens
+                    self._report.cache_write_tokens += res.cache_write_tokens
+                    if res.usage_source == "api":
+                        self._report.usage_source = "api"
                     self._checkpoints[step_key] = res.to_dict()
             self._save_state()
 

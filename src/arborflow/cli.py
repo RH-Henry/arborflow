@@ -182,6 +182,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         custom_cmd=args.cmd,
         mock_script=mock_script,
         timeout=args.timeout,
+        json_usage=args.json_usage,
     )
 
     runner = FlowRunner(
@@ -205,7 +206,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Adapter           : {report.adapter}")
     print(f"0-token flow ops  : {report.control_ops}")
     print(f"Agent calls       : {report.agent_calls} (cached replays: {report.cached_replays})")
-    print(f"Tokens (in / out) : {report.tokens_in:,} / {report.tokens_out:,}")
+    print(f"Tokens (in / out) : {report.tokens_in:,} / {report.tokens_out:,} ({report.usage_source})")
+    if report.cache_read_tokens or report.cache_write_tokens:
+        print(f"Cache (read/write): {report.cache_read_tokens:,} / {report.cache_write_tokens:,}")
     if report.state_file:
         print(f"Checkpoint file   : {report.state_file}")
     return 0
@@ -320,6 +323,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--max-calls", type=int, default=25, help="Max LLM calls per run (default: 25, 0=unlimited)")
     p_run.add_argument("--max-tokens", type=int, default=100000, help="Max total tokens per run (default: 100000, 0=unlimited)")
     p_run.add_argument("--continuous", action="store_true", help="Explicitly disable loop/call/token caps for continuous improvement loops")
+    p_run.add_argument("--json-usage", action="store_true", help="Request JSON output from claude/codex CLIs to record exact API token & cache usage")
     p_run.add_argument("--run-id", default=None, help="Custom run ID for checkpointing")
     p_run.add_argument("--resume", default=None, help="Resume an existing run ID from checkpoint (0-token replay)")
     p_run.add_argument("--timeout", type=int, default=300, help="Per-call CLI timeout in seconds")
