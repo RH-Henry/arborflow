@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 300" width="1120" height="300" role="img" aria-label="How ArborFlow works: Skill Tree to Compiled Router and 0-Token Workflow Runtime">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1017"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <style>
+    .h1 { font: 700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #F8FAFC; }
+    .h2 { font: 700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #34D399; }
+    .h2c { font: 700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #38BDF8; }
+    .code { font: 500 11.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #CBD5E1; }
+    .dim { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94A3B8; }
+    .pill { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #0B1017; }
+  </style>
+
+  <rect width="1120" height="300" rx="16" fill="url(#bg2)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <text x="32" y="38" class="h1">How ArborFlow Works — One Skill Tree, Zero Bloat, 0-Token Control Flow</text>
+
+  <!-- Step 1: Skill Tree -->
+  <rect x="32" y="62" width="275" height="206" rx="12" fill="#0F172A" stroke="#1E293B" stroke-width="1.2"/>
+  <rect x="48" y="76" width="58" height="20" rx="10" fill="#34D399"/>
+  <text x="77" y="90" text-anchor="middle" class="pill">STEP 1</text>
+  <text x="116" y="91" class="h2">Folder Skill Tree</text>
+  <text x="48" y="122" class="code">skills/</text>
+  <text x="48" y="142" class="code">├── always-on/rules.md</text>
+  <text x="48" y="162" class="code">├── 3d/blender/</text>
+  <text x="48" y="182" class="code">│   ├── _always.md</text>
+  <text x="48" y="202" class="code">│   ├── asset.flow</text>
+  <text x="48" y="222" class="code">│   └── 1.modeling/SKILL.md</text>
+  <text x="48" y="242" class="code">└── backend/api/...</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="307" y1="165" x2="365" y2="165" stroke="#34D399" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="336" y="153" text-anchor="middle" class="code">sync</text>
+
+  <!-- Step 2: Compiled Router + _brief.md -->
+  <rect x="373" y="62" width="320" height="206" rx="12" fill="#0F172A" stroke="#065F46" stroke-width="1.4"/>
+  <rect x="389" y="76" width="58" height="20" rx="10" fill="#34D399"/>
+  <text x="418" y="90" text-anchor="middle" class="pill">STEP 2</text>
+  <text x="457" y="91" class="h2">Compiled Router + _brief.md</text>
+
+  <rect x="389" y="110" width="288" height="58" rx="8" fill="#13202F" stroke="#1E3A5F" stroke-width="1"/>
+  <text x="403" y="131" class="code">AGENTS.md / CLAUDE.md / Cursor</text>
+  <text x="403" y="151" class="dim">Inlines always-on/ + tiny branch index (-89%)</text>
+
+  <rect x="389" y="182" width="288" height="68" rx="8" fill="#102521" stroke="#065F46" stroke-width="1"/>
+  <text x="403" y="203" class="code">Domain-Adapted _brief.md</text>
+  <text x="403" y="222" class="dim">Branch rules + holistic direction + skill map</text>
+  <text x="403" y="238" class="dim">in 1 single read (creative / eng / ops / data)</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="693" y1="165" x2="751" y2="165" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <text x="722" y="153" text-anchor="middle" class="code">run</text>
+
+  <!-- Step 3: 0-Token Runtime -->
+  <rect x="759" y="62" width="329" height="206" rx="12" fill="#0F172A" stroke="#0369A1" stroke-width="1.4"/>
+  <rect x="775" y="76" width="58" height="20" rx="10" fill="#38BDF8"/>
+  <text x="804" y="90" text-anchor="middle" class="pill">STEP 3</text>
+  <text x="843" y="91" class="h2c">0-Token .flow Runtime</text>
+
+  <text x="775" y="124" class="code">• for / while / if / vars  → 0 tokens</text>
+  <text x="775" y="146" class="code">• parallel() + gate()      → concurrent</text>
+  <text x="775" y="168" class="code">• tier="fast|balanced|pro" → per-step</text>
+  <text x="775" y="190" class="code">• --resume &lt;run_id&gt;        → 0-tok replay</text>
+  <text x="775" y="212" class="code">• --max-calls / --max-tok  → anti-burn</text>
+
+  <rect x="775" y="228" width="297" height="26" rx="6" fill="#1E293B"/>
+  <text x="923" y="245" text-anchor="middle" class="dim">Adapters: claude • codex • gemini • custom CLI</text>
+</svg>
