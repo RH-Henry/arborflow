@@ -71,7 +71,7 @@ class TestLinterAndCompiler(unittest.TestCase):
             self.assertGreater(report.flat_tokens, 0)
             self.assertGreater(report.router_tokens, 0)
 
-    def test_creative_brief_generated_only_for_creative_branches(self):
+    def test_branch_briefs_adapted_per_domain_and_respect_opt_out(self):
         import shutil
         studio_skills = Path(__file__).resolve().parent.parent / "examples" / "studio-workspace" / "skills"
         with tempfile.TemporaryDirectory() as tmp:
@@ -81,23 +81,26 @@ class TestLinterAndCompiler(unittest.TestCase):
             tree = scan_skill_tree(skills_copy)
 
             sync_targets(tree, project, targets=("agents",))
-            # Creative branch gets _brief.md
-            self.assertTrue((skills_copy / "3d" / "blender" / "_brief.md").is_file())
-            brief_text = (skills_copy / "3d" / "blender" / "_brief.md").read_text(encoding="utf-8")
-            self.assertIn("Holistic Creative Direction", brief_text)
-            self.assertIn("Blender 4.2+", brief_text)
 
-            # Technical branches MUST NOT get _brief.md
-            self.assertFalse((skills_copy / "backend" / "api" / "_brief.md").exists())
-            self.assertFalse((skills_copy / "devops" / "deploy" / "_brief.md").exists())
+            # Every multi-skill branch gets a _brief.md tailored to its domain mode
+            blender_brief = (skills_copy / "3d" / "blender" / "_brief.md").read_text(encoding="utf-8")
+            self.assertIn("Holistic Creative Direction", blender_brief)
+            self.assertIn("Blender 4.2+", blender_brief)
 
-            # Explicit `mode: technical` opts out a creative branch
-            (skills_copy / "3d" / "blender" / "_always.md").write_text(
-                "---\nmode: technical\n---\n# Technical override\n", encoding="utf-8"
+            backend_brief = (skills_copy / "backend" / "api" / "_brief.md").read_text(encoding="utf-8")
+            self.assertIn("Architecture & Contract Direction", backend_brief)
+            self.assertIn("Pydantic v2", backend_brief)
+
+            devops_brief = (skills_copy / "devops" / "deploy" / "_brief.md").read_text(encoding="utf-8")
+            self.assertIn("Reliability & Safety Direction", devops_brief)
+
+            # Explicit `mode: none` opts a branch out cleanly
+            (skills_copy / "backend" / "api" / "_always.md").write_text(
+                "---\nmode: none\n---\n# Opted out\n", encoding="utf-8"
             )
-            (skills_copy / "3d" / "blender" / "_brief.md").unlink()
+            (skills_copy / "backend" / "api" / "_brief.md").unlink()
             sync_targets(scan_skill_tree(skills_copy), project, targets=("agents",))
-            self.assertFalse((skills_copy / "3d" / "blender" / "_brief.md").exists())
+            self.assertFalse((skills_copy / "backend" / "api" / "_brief.md").exists())
 
     def test_graph_outputs_ascii_and_mermaid(self):
         tree = scan_skill_tree(EXAMPLE_SKILLS)

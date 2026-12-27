@@ -13,26 +13,61 @@ START_MARKER = "<!-- arborflow:start -->"
 END_MARKER = "<!-- arborflow:end -->"
 BRIEF_FILENAME = "_brief.md"
 
-CREATIVE_BRANCH_KEYWORDS = {
-    "3d",
-    "blender",
-    "design",
-    "ui",
-    "ux",
-    "art",
-    "creative",
-    "video",
-    "audio",
-    "music",
-    "photo",
-    "illustration",
-    "branding",
-    "canva",
-    "animation",
-    "vfx",
-    "shader",
-    "cinematography",
-    "game-art",
+MODE_KEYWORDS: Dict[str, set[str]] = {
+    "creative": {
+        "3d", "blender", "design", "ui", "ux", "art", "creative", "video",
+        "audio", "music", "photo", "illustration", "branding", "canva",
+        "animation", "vfx", "shader", "cinematography", "game-art",
+    },
+    "ops": {
+        "devops", "cloud", "infra", "deploy", "docker", "k8s", "kubernetes",
+        "ci", "cd", "sre", "terraform", "observability", "security",
+    },
+    "data": {
+        "data", "sql", "analytics", "ml", "etl", "bi", "warehouse", "dbt",
+    },
+    "docs": {
+        "docs", "writing", "content", "copy", "marketing", "rfc", "guides",
+    },
+}
+
+MODE_DIRECTIONS: Dict[str, Tuple[str, List[str]]] = {
+    "creative": (
+        "Holistic Creative Direction (Read Before Executing)",
+        [
+            "**Do NOT work in blind sequential tunnel vision.** Lock the unified artistic vision first: composition, camera framing, lighting/mood, silhouette, and focal hierarchy.",
+            "Treat the sub-skills below as interconnected facets of one cohesive piece, not isolated checkboxes.",
+            "Open individual `SKILL.md` files (in parallel) only when you need detailed checklists.",
+        ],
+    ),
+    "engineering": (
+        "Architecture & Contract Direction (Read Before Coding)",
+        [
+            "**Align contracts upfront before editing files:** lock schemas, public interfaces, error formats, auth boundaries, and edge-case tests together so modules stay coherent.",
+            "Avoid serial file-by-file rewrites; if you need full details from multiple `SKILL.md` files below, read them **in parallel in one tool turn**.",
+        ],
+    ),
+    "ops": (
+        "Reliability & Safety Direction (Read Before Mutating Infra)",
+        [
+            "**Verify blast radius and rollback first:** lock least-privilege permissions, idempotency, health checks, and observability before changing deployment or CI configs.",
+            "Open individual `SKILL.md` files (in parallel) only for provider-specific checklists.",
+        ],
+    ),
+    "data": (
+        "Data Integrity & Schema Direction (Read Before Querying)",
+        [
+            "**Lock grain, keys, and validation upfront:** confirm primary/foreign keys, nullability, backward-compatible migrations, and idempotent transforms before writing SQL/ETL.",
+            "Open individual `SKILL.md` files (in parallel) only when deeper checklists are needed.",
+        ],
+    ),
+    "docs": (
+        "Audience & Clarity Direction (Read Before Drafting)",
+        [
+            "**Lock audience, structure, and verifiable facts upfront:** verify commands/APIs against real files first and keep prose concise and scannable.",
+            "Open individual `SKILL.md` files (in parallel) only for format-specific templates.",
+        ],
+    ),
 }
 
 
@@ -57,19 +92,19 @@ def _branch_key_for_skill(skill_id: str) -> str:
 
 
 def _read_branch_mode(branch_dir: Path) -> Optional[str]:
-    """Check optional `mode: creative|technical` in branch `_always.md` frontmatter."""
+    """Check optional `mode: creative|engineering|ops|data|docs|none` in branch `_always.md` frontmatter."""
     for fname in ("_always.md", "always.md"):
         p = branch_dir / fname
         if p.is_file():
             meta, _ = parse_frontmatter(p.read_text(encoding="utf-8"))
             mode = meta.get("mode", "").strip().lower()
-            if mode in {"creative", "technical"}:
+            if mode in MODE_DIRECTIONS or mode == "none":
                 return mode
     return None
 
 
-def detect_creative_branches(tree: SkillTree) -> Dict[str, List[SkillNode]]:
-    """Return only branches detected as creative (by explicit `mode: creative` or domain keywords)."""
+def detect_branch_modes(tree: SkillTree) -> Dict[str, Tuple[str, List[SkillNode]]]:
+    """Detect all multi-skill branches (>=2 skills) and classify each into an adapted brief mode."""
     grouped: Dict[str, List[SkillNode]] = {}
     for sid, skill in sorted(tree.skills.items()):
         bkey = _branch_key_for_skill(sid)
@@ -77,21 +112,26 @@ def detect_creative_branches(tree: SkillTree) -> Dict[str, List[SkillNode]]:
             continue
         grouped.setdefault(bkey, []).append(skill)
 
-    creative: Dict[str, List[SkillNode]] = {}
+    result: Dict[str, Tuple[str, List[SkillNode]]] = {}
     for bkey, skills in grouped.items():
         if len(skills) < 2:
             continue
         branch_dir = tree.root / bkey
-        explicit_mode = _read_branch_mode(branch_dir)
-        if explicit_mode == "technical":
+        explicit = _read_branch_mode(branch_dir)
+        if explicit == "none":
             continue
-        if explicit_mode == "creative":
-            creative[bkey] = skills
+        if explicit is not None:
+            result[bkey] = (explicit, skills)
             continue
+
         segments = {seg.lower() for seg in bkey.split("/")}
-        if segments & CREATIVE_BRANCH_KEYWORDS:
-            creative[bkey] = skills
-    return creative
+        matched_mode = "engineering"
+        for mode_name in ("creative", "ops", "data", "docs"):
+            if segments & MODE_KEYWORDS[mode_name]:
+                matched_mode = mode_name
+                break
+        result[bkey] = (matched_mode, skills)
+    return result
 
 
 def _extract_key_bullets(skill_path: Path, max_bullets: int = 3) -> List[str]:
@@ -106,24 +146,24 @@ def _extract_key_bullets(skill_path: Path, max_bullets: int = 3) -> List[str]:
     return bullets
 
 
-def compile_creative_briefs(tree: SkillTree) -> List[Tuple[str, Path]]:
-    """Compile a single holistic `_brief.md` for each detected creative branch (never for technical branches)."""
-    creative_branches = detect_creative_branches(tree)
-    written: List[Tuple[str, Path]] = []
+def compile_branch_briefs(tree: SkillTree) -> List[Tuple[str, str, Path]]:
+    """Compile a domain-adapted `_brief.md` for every multi-skill branch (unless `mode: none`)."""
+    branch_modes = detect_branch_modes(tree)
+    written: List[Tuple[str, str, Path]] = []
 
-    for bkey, skills in sorted(creative_branches.items()):
+    for bkey, (mode, skills) in sorted(branch_modes.items()):
         branch_dir = tree.root / bkey
         brief_path = branch_dir / BRIEF_FILENAME
+        heading, direction_bullets = MODE_DIRECTIONS[mode]
         lines: List[str] = [
-            "<!-- arborflow:creative-brief (auto-generated by `arborflow sync`) -->",
-            f"# Creative Branch Brief — `{bkey}`",
+            f"<!-- arborflow:branch-brief mode={mode} (auto-generated by `arborflow sync`) -->",
+            f"# Branch Brief — `{bkey}` (`{mode}`)",
             "",
-            "## Holistic Creative Direction (Read Before Executing)",
-            "- **Do NOT work in blind sequential tunnel vision.** Before creating assets or writing code, lock the unified creative vision first: composition, camera framing, lighting/mood, silhouette, and focal hierarchy.",
-            "- Treat the sub-skills below as interconnected facets of one cohesive piece, not isolated checkboxes.",
-            "- Open individual `SKILL.md` files (in parallel) only when you need detailed checklists.",
-            "",
+            f"## {heading}",
         ]
+        for b in direction_bullets:
+            lines.append(f"- {b}")
+        lines.append("")
 
         # Inline branch _always.md rules so the agent gets rules + direction in 1 single read
         for fname in ("_always.md", "always.md"):
@@ -144,7 +184,7 @@ def compile_creative_briefs(tree: SkillTree) -> List[Tuple[str, Path]]:
 
         brief_path.parent.mkdir(parents=True, exist_ok=True)
         brief_path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
-        written.append((bkey, brief_path))
+        written.append((bkey, mode, brief_path))
 
     return written
 
@@ -156,13 +196,13 @@ def build_router_markdown(tree: SkillTree, project_root: Path, inline_always: bo
     except ValueError:
         rel_skills = tree.root.as_posix()
 
-    creative_branches = detect_creative_branches(tree)
+    branch_modes = detect_branch_modes(tree)
 
     lines: List[str] = [
         START_MARKER,
         "## ArborFlow Skill Tree",
         "",
-        f"Skills root: `{rel_skills}/` — **Do not load all skills upfront.** Read only the branch or `.flow` matching the user's task.",
+        f"Skills root: `{rel_skills}/` — **Do not load all skills upfront.** Read only the branch `_brief.md` or `.flow` matching the user's task.",
         "",
     ]
 
@@ -181,15 +221,11 @@ def build_router_markdown(tree: SkillTree, project_root: Path, inline_always: bo
         if not inline_always:
             lines.append("")
 
-    # Creative holistic briefs — emitted ONLY when creative branches are detected
-    if creative_branches:
-        lines.append("### Creative Branches (Read `_brief.md` First for Holistic Direction)")
-        lines.append(
-            "For creative/visual tasks, read the branch `_brief.md` first to lock a unified artistic direction "
-            "(composition, lighting, mood, hierarchy) instead of executing steps in sequential tunnel vision:"
-        )
-        for bkey in sorted(creative_branches):
-            lines.append(f"- `{rel_skills}/{bkey}/{BRIEF_FILENAME}`")
+    # Domain-adapted branch briefs (1-read holistic direction + branch rules)
+    if branch_modes:
+        lines.append("### Branch Briefs (Read First for Global Direction)")
+        for bkey, (mode, _skills) in sorted(branch_modes.items()):
+            lines.append(f"- `{rel_skills}/{bkey}/{BRIEF_FILENAME}` (`{mode}`)")
         lines.append("")
 
     # Executable workflows section
@@ -216,7 +252,7 @@ def build_router_markdown(tree: SkillTree, project_root: Path, inline_always: bo
 
     lines.append(
         "> Run workflows with zero-token control flow via `arborflow run <path.flow>`. "
-        "When multiple `SKILL.md` files in a branch are needed, read them **in parallel in a single tool turn**."
+        "Start with a branch's `_brief.md` for global direction; if deeper `SKILL.md` files are needed, read them **in parallel in a single tool turn**."
     )
     lines.append(END_MARKER)
     return "\n".join(lines) + "\n"
@@ -267,10 +303,10 @@ def sync_targets(
     targets: Sequence[str] = ("agents", "claude", "cursor"),
     compile_briefs: bool = True,
 ) -> List[Path]:
-    """Write or update managed ArborFlow routing blocks (and creative-only `_brief.md` digests)."""
+    """Write or update managed ArborFlow routing blocks and domain-adapted `_brief.md` digests."""
     written: List[Path] = []
     if compile_briefs:
-        for _bkey, brief_path in compile_creative_briefs(tree):
+        for _bkey, _mode, brief_path in compile_branch_briefs(tree):
             written.append(brief_path)
 
     block = build_router_markdown(tree, project_root)
