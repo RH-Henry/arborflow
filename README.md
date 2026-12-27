@@ -108,8 +108,9 @@ Once you have more than 10–15 agent skills, two things break fast:
 1. **`AGENTS.md` / `CLAUDE.md` turns into a junk drawer.** Every new session pays to load Blender rules when you're fixing a SQL query, and React rules when you're touching Docker. Attention gets diluted and instructions start colliding.
 2. **Prose workflows are flaky and wasteful.** Telling an LLM *"repeat step 2 until it passes, then do 3 and 4, and ask me before 5"* means the model re-reads the entire loop every turn, occasionally skips checks, and loses state if the session drops.
 
-ArborFlow solves both with two boring, reliable primitives:
+ArborFlow solves both with three boring, reliable primitives:
 - **A folder tree with inherited rules** — `arborflow sync` inlines your global `always-on/` rules (so the agent never forgets them) and compiles a tiny branch index into `AGENTS.md`, `CLAUDE.md`, and `.cursor/rules/arborflow.mdc`.
+- **Domain-adapted `_brief.md` files** — automatically compiled for every multi-skill branch (`creative`, `engineering`, `ops`, `data`, `docs`) so an agent gets branch rules + holistic direction + skill overview in **one single read**, avoiding sequential tunnel vision.
 - **A sandboxed `.flow` runner** — parsed with Python's `ast` module (no `import`, no `exec`, hard loop caps). Each `call()` sends *only* that skill's `SKILL.md` + inherited `_always.md` rules.
 
 ---
@@ -154,36 +155,41 @@ The savings compound inside loops: in a flat 13-skill setup, an 8-turn retry loo
 
 ---
 
-## Blind A/B Field Test (Single Run, `n = 1` — Real Renders & Honest Trade-offs)
+## Live Benchmark: 24 Fresh Agents on a 35-Skill Repo
 
-To test ArborFlow without cherry-picking, we ran **one single blind A/B trial (`n = 1`, not yet a statistical benchmark)** using **two identical, fresh, zero-context Antigravity agent sessions** (same underlying model, same Ubuntu 24.04 VM, headless Blender 4.0.2 Cycles CPU) given the **exact same prompt** (*create and render a realistic Patagonian sunrise landscape, 960×540, 48 adaptive samples*) inside two copies of the **same 13-skill studio project**:
+We benchmarked **ArborFlow (`7a0a015`)** head-to-head against a **Flat `AGENTS.md`** containing the exact same 35 skills + 8 rules verbatim (`~1,701` vs `~15,779` estimated startup tokens, **-89.2%**).
 
-- **Run A (Blind — ArborFlow project)**: `AGENTS.md` compiled by `arborflow sync` (~616 tokens) + `skills/` tree. **Zero mention of ArborFlow in the prompt.**
-- **Run B (Control — Flat project)**: all 13 skills + rules concatenated flat into `AGENTS.md` (~2,689 tokens). ArborFlow explicitly forbidden.
+- **Setup**: **24 virgin, zero-context agents** (`n = 3` A/B pairs × 4 scenario families, strict A→B / B→A alternation, **Helium Medium**, Ubuntu 24.04 VM, Blender 4.0.2 Cycles CPU, `pytest 9.2`).
+- **Zero hints**: realistic user prompts with **no mention** of `AGENTS.md`, `skills/`, `_brief.md`, or ArborFlow.
+- **Strict measurement**: `measured` = real wall-clock time, `pytest`/AST/hidden-test scores, geometry audits, and human double-blind picks; `estimated` = token counts (`chars // 4`).
 
-| Run A — ArborFlow Project (Blind) | Run B — Flat `AGENTS.md` Project (Control) |
+| Scenario (`n = 3` pairs each) | Context read *(est.)* | Wall-clock median *(meas.)* | Quality / Outcome *(meas.)* | Autonomous routing *(meas.)* |
+| :--- | :---: | :---: | :---: | :---: |
+| **S1 — Repo workflow**<br>*(FastAPI CRUD + pytest)* | **5,542** vs 15,779<br>(**-64.9%**) | **67.0 s** vs 77.0 s<br>(**-10.0 s / -13%**) | **5/5** AST both<br>100% pytest green | **3/3** `_brief.md`<br>1.00 recall / 1.00 prec. |
+| **S2 — Prompt-given workflow**<br>*(4-step bugfix + 4 hidden tests)* | **5,683** vs 15,779<br>(**-64.0%**) | 74.0 s vs **70.0 s**<br>*(avg: 69.7 s vs 70.3 s)* | **4/4** hidden tests both<br>diff: 263 L vs **244 L** | **3/3** `_brief.md` + `fix.flow`<br>1.00 recall / 0.89 prec. |
+| **S3 — Vague multi-domain prompt**<br>*(Prod billing webhook, no steps given)* | **7,340** vs 15,779<br>(**-53.5%**) | **78.0 s** vs 91.0 s<br>(**-13.0 s / -14%**) | **8/8** prod checks both<br>100% pytest green | **3/3** dual `_brief.md` *(API + DevOps)*<br>1.00 recall / 1.00 prec. |
+| **S4 — Creative 3D Cycles**<br>*(Double-blind human vote, 3 scenes)* | **5,002** vs 15,779<br>(**-68.3%**) | 352 s vs 339 s<br>*(parallel, indicative)* | **ArborFlow wins 2–1** *(close)*<br>0 n-gons & 0 violations both | **3/3** `_brief.md` + `asset.flow` |
+
+### Key takeaways (including what broke first — and how we fixed it)
+- **100% spontaneous adoption (`12/12`)**: without a single hint in the user prompt, every ArborFlow agent read `_brief.md` first — including on **S3**, where all 3 agents independently planned across **two domains** (`backend/api` + `devops/cloud`) with `1.00` recall and `1.00` precision.
+- **Why `_brief.md` mattered (v2.1 → v3)**: in an earlier benchmark before `_brief.md` existed, ArborFlow had a **`+15 s` latency penalty** on S1 (sequential file reads) and lost **0–3** in double-blind 3D renders (sequential tunnel vision across `1.modeling → 5.rendering`). Compiling domain-adapted `_brief.md` + parallel-read hints in `7a0a015` flipped S1 to **-10.0 s faster** and S4 to **2–1** (winning Canyon & Iceland, close loss on Highlands).
+- **Crash recovery verified**: injecting `exit 1` and `SIGKILL` at step 4/6 of a 6-step `.flow` never poisoned the checkpoint; `--resume` replayed steps 1–3 in **0 tokens** (`cached_replays = 3`) and finished cleanly.
+
+### Honest trade-offs (when Flat still ties or wins)
+- **Explicit prompt-dictated workflows (S2)**: when the user already spells out every step in the prompt, both arms hit `4/4` on hidden tests and nearly identical average speed (`69.7 s` vs `70.3 s`), with Flat slightly ahead in median (`70 s` vs `74 s`) and diff size (`244` vs `263` lines). ArborFlow still cut context by **-64.0%**.
+- **Quality ceiling at 35 skills**: on Helium Medium with 35 skills (~15.8k flat tokens), both arms maxed out the code rubrics (`5/5` S1, `4/4` S2, `8/8` S3). At this scale, ArborFlow's net advantage is **token reduction (-53% to -68%), lower latency on S1/S3, clean multi-domain routing, and creative coherence via `_brief.md`**.
+- **When NOT to bother**: if your repo only has 2–5 tiny skills and no multi-step loops, a plain `AGENTS.md` is simpler and fine. ArborFlow pays off once you cross ~10–15+ skills, need cross-agent sync (`AGENTS.md` + `CLAUDE.md` + Cursor), or run repeatable workflows via `arborflow run`.
+
+<details>
+<summary>Earlier single-run field test renders (<code>n = 1</code>, Patagonia sunrise, Blender 4.0 Cycles)</summary>
+
+| Run A — ArborFlow Project (Blind, `n = 1`) | Run B — Flat `AGENTS.md` Project (Control, `n = 1`) |
 | :---: | :---: |
 | ![Patagonia sunrise rendered in Blender 4.0 Cycles with ArborFlow](docs/assets/patagonia_arborflow.png) | ![Patagonia sunrise rendered in Blender 4.0 Cycles with flat AGENTS.md](docs/assets/patagonia_flat.png) |
 
-### Measured results (`n = 1`)
+*13-skill studio project, `-77.1%` startup tokens (`616` vs `2,689`), `-13.4%` wall-clock time (`577 s` vs `666 s`), 0 n-gons on both. Run B had slightly more cinematic framing/reflection — which inspired the v3 `3d/blender/_brief.md` upgrade above.*
 
-| Metric | Run A (**ArborFlow**) | Run B (**Flat**) | Delta |
-| :--- | ---: | ---: | :--- |
-| Agent & runtime | Fresh Antigravity agent (same model) | Fresh Antigravity agent (same model) | Identical |
-| Spontaneous branch routing (no hint) | **Yes** (`3d/blender/*` + `asset.flow`; 8 unrelated skills skipped) | No (all 13 loaded) | **100% automatic** |
-| Startup `AGENTS.md` *(measured)* | **616 tokens** | 2,689 tokens | **-77.1%** |
-| Total project skill context read *(measured)* | **1,750 tokens** | 2,689 tokens | **-34.9%** |
-| Generated script (`build_patagonia.py`) *(measured)* | 1,189 lines (~11,811 tok) | 1,281 lines (~12,166 tok) | **-2.9%** |
-| Total wall-clock time *(measured)* | **9m 37s** (577 s) | 11m 06s (666 s) | **-13.4%** |
-| Pure LLM time excluding Cycles renders *(estimated)* | **~467 s** | ~533 s | **-12.4%** |
-| Thinking tokens *(estimated at ~65 tok/s, ±20%)* | **~15,000 tok** | ~18,650 tok | **~-19%** |
-| Output quality (both audited at 0 n-gons) | Equally realistic (rich foreground tussocks, crisp spires) | Equally realistic, slightly more cinematic framing/reflection | **Same overall quality** |
-
-### Honest takeaways (including when NOT to use ArborFlow)
-- **Single trial caveat (`n = 1`)**: this is one controlled observation, not a statistically significant benchmark yet — a broader multi-run, multi-domain test suite is planned.
-- **Same overall output quality**: personally, I find **Run B's render slightly more cinematic** (stronger lake reflection and framing), while **both are equally realistic** — confirming that trimming 77% of startup context and skipping 8 unrelated skills did **not** degrade output quality or rule adherence (`GEO_`/`MAT_`/`LGT_`/`CAM_`, 0 n-gons, preview-first).
-- **You need `arborflow sync` in the repo**: in an earlier blind test inside an *empty* folder with no `AGENTS.md` router, the agent didn't magically invoke ArborFlow on a one-shot task — it just called the direct Blender skill. ArborFlow activates naturally once your repo has a synced `AGENTS.md` / `CLAUDE.md` router or a `.flow` pipeline.
-- **When NOT to bother**: if your project only has 2–3 tiny skills and no multi-step loops, a plain `AGENTS.md` is simpler and fine. ArborFlow pays off once you cross ~10–15+ skills, need cross-agent sync (`AGENTS.md` + `CLAUDE.md` + Cursor), or run repeatable multi-step/retry workflows via `arborflow run`.
+</details>
 
 ---
 
@@ -193,6 +199,7 @@ To test ArborFlow without cherry-picking, we ran **one single blind A/B trial (`
 | :--- | :---: | :---: | :---: |
 | Startup context stays tiny at 50+ skills | No | Partial | **Yes (branch router)** |
 | Permanent rules never forgotten (`always-on/` + `_always.md`) | Manual | No | **Inlined + inherited** |
+| Holistic branch context in 1 read (`_brief.md`) | No | No | **Auto-compiled by domain** |
 | Control flow (`for`, `while`, `if`, variables) in 0 tokens | No | No | **Yes (`.flow` runtime)** |
 | Parallel steps & human approval gates | Prose only | No | **`parallel()` & `gate()`** |
 | Resume after crash without paying twice | No | No | **`--resume <run_id>`** |
