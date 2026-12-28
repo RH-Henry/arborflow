@@ -11,7 +11,7 @@ Native skill loaders (`SKILL.md`, `.claude/skills/`, `.cursor/rules/`) help an a
 
 - **Deterministic control flow in 0 tokens** — variables, `for`/`while`/`if`, `parallel()`, and `gate()` run locally in Python's sandboxed `ast`; your agent (`claude`, `codex`, `gemini`, or any CLI) only wakes up when a step needs intelligence
 - **Zero dependencies** — pure Python 3.10+ standard library, one source of truth synced to `AGENTS.md`, `CLAUDE.md`, and Cursor
-- **Battle-tested across 48 fresh runs** — see all model reports in [`benchmarks/`](benchmarks/)
+- **Battle-tested across 174 fresh runs & 3 models (95% CIs)** — see all model reports in [`benchmarks/`](benchmarks/)
 
 ![How ArborFlow Works](docs/assets/how_it_works.svg)
 
@@ -144,57 +144,41 @@ python3 scripts/arborflow.py run examples/blender-pipeline/skills/3d/blender/ass
 
 ---
 
-## Live Benchmark: 48 Fresh Agents Across Two Models (35-Skill Repo)
+## Live Benchmark: 174 Fresh Agents Across 3 Models (35-Skill Repo)
 
-> Full per-model reports and the reproducible zero-cheat protocol live in **[`benchmarks/`](benchmarks/)** ([`gpt-6-luna`](benchmarks/gpt-6-luna/v3-35-skills.md) · [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md) · [`PROTOCOL.md`](benchmarks/PROTOCOL.md)). PRs for new models and native lazy-skill baselines are welcome!
+> Full per-model reports, raw CI95 charts, and the zero-cheat protocol live in **[`benchmarks/`](benchmarks/)** ([`gpt-6-luna` CI95](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md) · [`terra` CI95](benchmarks/terra/v3.1-48-runs-ci95.md) · [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md) · [`PROTOCOL.md`](benchmarks/PROTOCOL.md)). PRs for new models and native lazy-skill baselines are welcome!
 
-We ran the exact same **35-skill + 8-rule** benchmark (`n = 3` A/B pairs × 4 real-world scenarios, strict A→B / B→A alternation, **zero hints** in user prompts) across **two completely independent models and runtimes**:
+We benchmarked **ArborFlow (`4964a75`)** against a **Flat `AGENTS.md`** containing the exact same 35 skills + 8 rules verbatim across **3 models** (`n` up to **78 repeated runs per model**, strict A→B / B→A alternation, **zero hints** in user prompts):
 
-1. **GPT-6 Luna (`codex` CLI `0.178`, Windows 11, 24 fresh runs)** — **real `usage_source=api` JSON token counters** (`input`, `cached_input`, `output`, `reasoning`) with ~94% prompt caching.
-2. **Helium Medium (Ubuntu 24.04 VM, 24 fresh runs)** — isolated fresh agents measuring context read (`estimated`), wall-clock time, AST/pytest/hidden-test scores, and double-blind 3D votes.
+| Model & Series | Runs | Uncached Input Saved *(med. / mean)* | Gross Input Saved *(med.)* | Wall-Clock Speed *(A vs B)* | Quality Highlights *(measured)* |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **[GPT-6 Luna](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md)** *(Codex CLI `0.180`, API CI95)* | **78** *(+18 ref)* | **-26.9%** / **-33.4%** *(disjoint 95% CI)* | **-20.1%** *(ref: -44.8%)* | **A faster 24/39** *(S1 -8.9%, S3 -11.2%; ref 9/9 -20.9%)* | S1 `15/15` tie · S2 `10/12` vs `11/12` *(pytest `12/12` vs `11/12`)* · S3 B ahead `6–0` (6 ties) |
+| **[Terra](benchmarks/terra/v3.1-48-runs-ci95.md)** *(Codex CLI `0.180`, API CI95)* | **48** | **-33.6%** / **-37.7%** *(disjoint 95% CI)* | **-32.7%** *(reasoning -26.1%)* | **-7.7% overall** *(A faster **17/24**, S2 **-36.6%**)* | S1 `9/9` tie · S2 `7/9` vs `8/9` · **S3 A wins `4–0`** (2 ties, `6/8` vs `5/8`) |
+| **[Helium Medium](benchmarks/helium-medium/v3-35-skills.md)** *(Ubuntu VM, `7a0a015`)* | **24** | **-53.5% to -68.3%** context *(est.)* | **-89.2%** startup | **S1 -13%**, **S3 -14%** | S1–S3 parity (`5/5`, `4/4`, `8/8`) · **S4 double-blind 2–1 (A)** |
 
-![ArborFlow v3 Live Benchmark Results](docs/assets/benchmark_v3.svg)
+> **Real-world Codex CLI discovery:** Flat `AGENTS.md` (58–63 KB for 35 skills) **exceeded Codex CLI's default 32,768-byte instruction limit and got silently truncated** until manually raised to `100,000` bytes. ArborFlow's compiled router is **~6.8 KB** — 5× under the default limit out of the box.
 
-### 1. GPT-6 Luna / Codex CLI (`usage_source = api`, 12 vs 12 runs)
+### Measured API Uncached Input Tokens (95% Confidence Intervals, 126 Repeated Runs)
 
-| Metric (medians across all 12 runs/arm) | ArborFlow (A) | Flat `AGENTS.md` (B) | Delta |
-| :--- | ---: | ---: | :---: |
-| **Gross input tokens** *(measured API)* | **247,796** *(mean 263k)* | 353,912 *(mean 410k)* | **-30.0%** *(mean -35.8%)* |
-| **Uncached input tokens** *(measured API)* | **16,034** | 21,903 | **-26.8%** |
-| **Output tokens** *(measured API)* | **4,343** | 4,887 | **-11.1%** |
-| **Reasoning tokens** *(measured API)* | **522** | 770 | **-32.2%** |
-| **S1 — Repo workflow** *(AST / pytest)* | 5/5 AST, 100% green | 5/5 AST, 100% green | Parity |
-| **S2 — Given workflow** *(4 hidden tests)* | **4/4 median** *(2, 4, 4)* | 3/4 median *(2, 3, 4)* | **A wins** *(+1 pair, 2 ties)* |
-| **S3 — Vague multi-domain prompt** *(0/8)* | 6, 7, 7/8 *(100% pytest)* | **7, 7, 7/8** *(100% pytest)* | Slight edge B |
-| **S4 — Creative 3D** *(double-blind + API)* | **232k in / 149 s** *(1W–1L–1T)* | 472k in / 240 s *(1W–1L–1T)* | **-50.8% tokens, -38% time** |
-
-> **Real-world Codex CLI discovery:** Flat `AGENTS.md` (63 KB for 35 skills) **exceeded Codex CLI's default 32,768-byte instruction limit and got silently truncated** until manually overridden to 100 KB. ArborFlow's compiled router is **6.8 KB** — 5× under the default limit out of the box.
-
-### 2. Helium Medium (Ubuntu 24.04 VM, 12 vs 12 runs)
-
-| Scenario (`n = 3` pairs each) | Context read *(est.)* | Wall-clock median *(meas.)* | Quality / Outcome *(meas.)* | Autonomous routing *(meas.)* |
-| :--- | :---: | :---: | :---: | :---: |
-| **S1 — Repo workflow** *(FastAPI CRUD)* | **5,542** vs 15,779 (**-64.9%**) | **67.0 s** vs 77.0 s (**-13%**) | **5/5** AST both, 100% pytest | **3/3** `_brief.md` (1.00/1.00) |
-| **S2 — Given workflow** *(4 hidden tests)* | **5,683** vs 15,779 (**-64.0%**) | 74.0 s vs **70.0 s** *(avg 69.7 vs 70.3)* | **4/4** hidden both | **3/3** `_brief.md` + `fix.flow` |
-| **S3 — Vague prompt** *(Billing webhook)* | **7,340** vs 15,779 (**-53.5%**) | **78.0 s** vs 91.0 s (**-14%**) | **8/8** checks both, 100% pytest | **3/3** dual `_brief.md` (1.00/1.00) |
-| **S4 — Creative 3D** *(double-blind)* | **5,002** vs 15,779 (**-68.3%**) | 352 s vs 339 s *(parallel)* | **ArborFlow wins 2–1** *(close)* | **3/3** `_brief.md` + `asset.flow` |
-
-### Real test renders (Headless Blender 4.0 Cycles CPU)
-
-From our earlier blind A/B field test (`n = 1`, 13-skill studio repo, `-77.1%` startup tokens, `-13.4%` wall-clock time, `0` n-gons on both) — seeing Run B's slightly more cinematic framing is what motivated building the domain-adapted `3d/blender/_brief.md` that later flipped double-blind 3D (**S4**) from **0–3** to **3W–2L–1T** across both models:
-
-| Run A — ArborFlow Project (Blind) | Run B — Flat `AGENTS.md` Project (Control) |
+| GPT-6 Luna (`n = 78` runs, `usage_source = api`) | Terra (`n = 48` runs, `usage_source = api`) |
 | :---: | :---: |
-| ![Patagonia sunrise rendered in Blender 4.0 Cycles with ArborFlow](docs/assets/patagonia_arborflow.png) | ![Patagonia sunrise rendered in Blender 4.0 Cycles with flat AGENTS.md](docs/assets/patagonia_flat.png) |
+| ![GPT-6 Luna uncached input 95% CI](benchmarks/gpt-6-luna/assets/luna_uncached_input_tokens_ci95.svg) | ![Terra uncached input 95% CI](benchmarks/terra/assets/terra_uncached_input_tokens_ci95.svg) |
+
+### Real Double-Blind 3D Renders (Headless Blender Cycles CPU)
+
+Across **6 double-blind 3D landscape scenes** (3 on Helium Medium + 3 on GPT-6 Luna, **3W–2L–1T** for ArborFlow, with **-50.8% tokens & -38% wall time** on GPT-6 Luna):
+
+| GPT-6 Luna S4b Canyon — ArborFlow (A, *blind winner*) | GPT-6 Luna S4b Canyon — Flat `AGENTS.md` (B) |
+| :---: | :---: |
+| ![S4b Canyon rendered in Blender 4.2.1 Cycles with ArborFlow](benchmarks/gpt-6-luna/assets/s4b_canyon_arborflow.png) | ![S4b Canyon rendered in Blender 4.2.1 Cycles with Flat AGENTS.md](benchmarks/gpt-6-luna/assets/s4b_canyon_flat.png) |
+
+*(See all 6 GPT-6 Luna S4 renders in [`benchmarks/gpt-6-luna/v3-35-skills.md`](benchmarks/gpt-6-luna/v3-35-skills.md) and the earlier Patagonia `n = 1` field renders in [`docs/assets/`](docs/assets/).)*
 
 ### Key findings & honest trade-offs
-- **Real API savings survive ~94% prompt caching**: on GPT-6 Luna (`usage_source=api`), ArborFlow still cut **-30.0% gross input**, **-26.8% uncached input**, **-11.1% output**, and **-32.2% reasoning tokens**.
-- **Spontaneous `_brief.md` adoption (`20/21` = 95.2%)**: with zero hints in user prompts, Helium read `_brief.md` in `12/12` runs and GPT-6 Luna in `8/9` S1–S3 runs.
-- **Crash recovery verified on live `codex` CLI (`T4`)**: `--adapter codex --json-usage --resume` replayed step 1 in **0 tokens** and reported `usage_source=api`. (Hitting the old `100,000`-token default cap on T4 led us to fix OpenAI `cached_input_tokens` double-counting in `adapters.py` and make `--max-tokens` opt-in by default.)
-- **Honest caveats (where Flat still ties or wins)**:
-  - On **GPT-6 Luna S1–S3**, ArborFlow had a higher median wall-clock time (`~445 s` vs `~135 s`, a `+300 s` jump on 2/3 runs) *despite using fewer input, output, and reasoning tokens* — we added an explicit guardrail in compiled `AGENTS.md` instructing interactive sessions to treat `.flow` as a checklist and never spawn nested `arborflow run` subprocesses.
-  - On **Helium S2** (explicit prompt-dictated steps), Flat was slightly faster in median (`70 s` vs `74 s`) and slightly shorter in diff (`244` vs `263` lines); on **GPT-6 Luna S3**, Flat edged quality `7,7,7/8` vs `6,7,7/8`.
-  - On tiny repos (< 10 skills, no multi-step loops), a plain `AGENTS.md` is simpler and fine.
+- **Statistically solid API token savings (even with ~94% prompt caching)**: across **126 repeated Codex CLI runs**, uncached input 95% CIs are **completely disjoint** on both models — **-26.9% median / -33.4% mean** on GPT-6 Luna (`[17.1k ; 19.0k]` vs `[24.8k ; 29.4k]`) and **-33.6% median / -37.7% mean** on Terra (`[9.8k ; 11.4k]` vs `[16.5k ; 17.6k]`).
+- **Faster wall-clock time after `4964a75`**: the earlier `+300 s` anomaly on GPT-6 Luna (`1451a6d`) completely vanished after adding the anti-nested-`arborflow run` guardrail (`445 s` → `169 s` in the v3.1 reference run, winning **9/9 pairs**; **24/39** pairs in the 78-run series; **17/24** pairs on Terra, including **-36.6% on S2**).
+- **Model-size divergence on vague prompts (S3)**: on the lighter model (**Terra**), ArborFlow **beat Flat 4–0** (2 ties, `6/8` vs `5/8` median) because Flat's 58 KB prompt caused missed checks. On the larger model (**GPT-6 Luna**), **Flat edged ArborFlow 6–0** (6 ties, `7/8` vs `6.5/8` median) because A missed the timestamp replay window in 5/12 runs and health endpoint in 3/12 — showing that large models still benefit most from ArborFlow on **token cost, latency, and deterministic `.flow` orchestration**, while lighter models gain on **both cost and quality**.
+- **When NOT to bother**: on tiny repos (< 10 skills, no multi-step loops), a plain `AGENTS.md` is simpler and fine.
 
 ---
 
@@ -273,7 +257,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ### Contribute Benchmarks & Pull Requests
 We actively welcome PRs — especially **independent benchmarks on new models** (Claude, Gemini, Qwen, DeepSeek, etc.) and **3-arm comparisons against native lazy skill loading** (`.claude/skills/`, `.codex/skills/`, `.cursor/rules/`):
 
-- Browse all model reports in **[`benchmarks/`](benchmarks/)** (organized by model: [`gpt-6-luna`](benchmarks/gpt-6-luna/v3-35-skills.md), [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md)).
+- Browse all model reports in **[`benchmarks/`](benchmarks/)** (organized by model: [`gpt-6-luna`](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md), [`terra`](benchmarks/terra/v3.1-48-runs-ci95.md), [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md)).
 - Follow the zero-cheat **[Benchmark Protocol](benchmarks/PROTOCOL.md)**, add your report under `benchmarks/<model-slug>/`, update `benchmarks/README.md`, and open a Pull Request.
 
 MIT License — PRs, issues, benchmarks, and `.flow` templates welcome.

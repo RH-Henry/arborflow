@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="235" viewBox="0 0 900 235" role="img">
+<title>Distribution des notes luna S1</title>
+<rect width="900" height="235" rx="12" fill="#f5f7fa"/>
+<text x="24" y="32" font-family="Arial" font-size="20" font-weight="bold">LUNA · S1 · distribution des notes</text>
+<text x="24" y="82" font-family="Arial" font-size="16">A (n=15)</text>
+<rect x="135.00" y="60" width="690.00" height="33" fill="#42a17d"/>
+<text x="480.00" y="82" text-anchor="middle" font-family="Arial" font-size="13" fill="#111">5/5 · 15</text>
+<text x="24" y="133" font-family="Arial" font-size="16">B (n=15)</text>
+<rect x="135.00" y="111" width="690.00" height="33" fill="#42a17d"/>
+<text x="480.00" y="133" text-anchor="middle" font-family="Arial" font-size="13" fill="#111">5/5 · 15</text>
+<text x="24" y="184" font-family="Arial" font-size="13">Couleur selon la note</text>
+<rect x="205" y="171" width="15" height="15" fill="#b43d43"/><text x="224" y="184" font-family="Arial" font-size="12">0/5</text>
+<rect x="279" y="171" width="15" height="15" fill="#d46c36"/><text x="298" y="184" font-family="Arial" font-size="12">1/5</text>
+<rect x="353" y="171" width="15" height="15" fill="#e5a545"/><text x="372" y="184" font-family="Arial" font-size="12">2/5</text>
+<rect x="427" y="171" width="15" height="15" fill="#d9be52"/><text x="446" y="184" font-family="Arial" font-size="12">3/5</text>
+<rect x="501" y="171" width="15" height="15" fill="#86ac58"/><text x="520" y="184" font-family="Arial" font-size="12">4/5</text>
+<rect x="575" y="171" width="15" height="15" fill="#42a17d"/><text x="594" y="184" font-family="Arial" font-size="12">5/5</text>
+<text x="24" y="217" font-family="Arial" font-size="13">A · ArborFlow / B · Flat · largeur proportionnelle au nombre de runs</text></svg>

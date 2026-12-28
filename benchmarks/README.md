@@ -1,17 +1,19 @@
 # ArborFlow Benchmarks
 
-Reproducible, zero-cheat benchmarks comparing **ArborFlow** against **Flat `AGENTS.md`** (and **Native flat `skills/*` lazy loading**), organized by model.
+Reproducible, zero-cheat benchmarks comparing **ArborFlow** against **Flat `AGENTS.md`** (and **Native lazy `skills/*` loading**), organized by model — **174 fresh isolated runs across 3 models**.
 
 Every submission must strictly separate **`measured`** metrics (real API JSON counters, wall-clock time, `pytest`/AST/hidden-test pass rates, human blind votes) from **`estimated`** metrics (`chars // 4`), and must report honestly where baselines tie or win.
 
 ---
 
-## Results by Model
+## Results by Model (174 Fresh Runs)
 
-| Model | Runtime | Repo | Runs | Token Savings (A vs Flat B) | Quality / Outcome | Report |
-| :--- | :--- | :--- | :---: | :--- | :--- | :--- |
-| **GPT-6 Luna** | Codex CLI `0.178` (Win 11) | 35 skills | 24 | **-30.0%** gross in, **-26.8%** uncached in, **-32.2%** reasoning *(API measured)* | S1 5/5 tie, **S2 4/4 vs 3/4 (A)**, S3 6-7-7 vs 7-7-7, S4 1W–1L–1T (*-51% tok, -38% time*) | [`gpt-6-luna/v3-35-skills.md`](gpt-6-luna/v3-35-skills.md) |
-| **Helium Medium** | Antigravity VM (Ubuntu 24.04) | 35 skills | 24 | **-53.5% to -68.3%** context read *(est.)*, **-89.2%** startup | S1–S3 parity (`5/5`, `4/4`, `8/8`), S1 **-13%** & S3 **-14%** faster, **S4 2–1 (A)** | [`helium-medium/v3-35-skills.md`](helium-medium/v3-35-skills.md) |
+| Model | Series & Commit | Runs | Token Savings (A vs Flat B) | Speed (A vs B) | Quality / Outcome | Report |
+| :--- | :--- | :---: | :--- | :--- | :--- | :--- |
+| **GPT-6 Luna** | **v3.1 Repeated CI95** (`4964a75`, Codex CLI `0.180`) | **78** *(+18 ref)* | **-26.9% uncached** *(mean -33.4%, disjoint 95% CI)*, **-20.1% gross** *(ref: -44.8%)* | **A faster 24/39** *(S1 -8.9%, S3 -11.2%; ref 9/9 -20.9%)* | S1 15/15 tie, S2 10/12 vs 11/12 *(pytest 12/12 vs 11/12)*, S3 B ahead 6–0 (6 ties) | [`gpt-6-luna/v3.1-78-runs-ci95.md`](gpt-6-luna/v3.1-78-runs-ci95.md) |
+| **Terra** | **v3.1 Repeated CI95** (`4964a75`, Codex CLI `0.180`) | **48** | **-33.6% uncached** *(mean -37.7%, disjoint 95% CI)*, **-32.7% gross**, **-26.1% reasoning** | **-7.7% overall** *(A faster **17/24**, S2 **-36.6%**)* | S1 9/9 tie, S2 7/9 vs 8/9, **S3 A wins 4–0** (2 ties, `6/8` vs `5/8`) | [`terra/v3.1-48-runs-ci95.md`](terra/v3.1-48-runs-ci95.md) |
+| **GPT-6 Luna** | **v3 Initial + 3D S4** (`1451a6d`, Codex CLI `0.178`) | **24** | **-30.0% gross**, **-26.8% uncached**, **S4 -50.8%** *(API measured)* | **S4 -38% faster** *(S1–S3 fixed in `4964a75`)* | S2 median 4/4 vs 3/4, **S4 1W–1L–1T** *(6 real PNGs)* | [`gpt-6-luna/v3-35-skills.md`](gpt-6-luna/v3-35-skills.md) |
+| **Helium Medium** | **v3 Full + 3D S4** (`7a0a015`, Antigravity VM) | **24** | **-53.5% to -68.3%** context read *(est.)*, **-89.2%** startup | **S1 -13%**, **S3 -14%** | S1–S3 parity (`5/5`, `4/4`, `8/8`), **S4 2–1 (A wins)** | [`helium-medium/v3-35-skills.md`](helium-medium/v3-35-skills.md) |
 
 *Want to add Claude Sonnet/Opus, Gemini Pro/Flash, Qwen, DeepSeek, or a 3-arm comparison against native lazy skill loading? See below!*
 

@@ -35,6 +35,14 @@
 - **Spontaneous adoption (0 hints)**: `_brief.md` read in **8/9** S1–S3 A runs; `.flow` read in **8/9**; dual-domain S3 routing (`backend/api` + `devops/cloud`) in **2/3**.
 - **T4 crash/resume (`--adapter codex --json-usage`)**: confirmed `usage_source = api` and 0-token replay of step 1 on `--resume`.
 
+### S4 Double-Blind Renders (Blender 4.2.1 Cycles CPU, `960×540`, 40 adaptive samples, AgX)
+
+| Scene (Blind Human Vote) | ArborFlow (A) | Flat `AGENTS.md` (B) |
+| :--- | :---: | :---: |
+| **S4a — Highlands** *(Vote: Flat B)* | ![S4a Highlands ArborFlow](assets/s4a_highlands_arborflow.png) | ![S4a Highlands Flat](assets/s4a_highlands_flat.png) |
+| **S4b — Canyon** *(Vote: ArborFlow A)* | ![S4b Canyon ArborFlow](assets/s4b_canyon_arborflow.png) | ![S4b Canyon Flat](assets/s4b_canyon_flat.png) |
+| **S4c — Iceland** *(Vote: Tie)* | ![S4c Iceland ArborFlow](assets/s4c_iceland_arborflow.png) | ![S4c Iceland Flat](assets/s4c_iceland_flat.png) |
+
 ---
 
 ## Honest Caveats & Fixes Triggered
