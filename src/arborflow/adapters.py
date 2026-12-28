@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass, field
@@ -10,6 +11,27 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from arborflow.tree import estimate_tokens
+
+
+def parse_check_verdict(output: str) -> tuple[bool, str]:
+    """Parse AI check() output fail-closed: only an explicit leading PASS returns True."""
+    if not output or not output.strip():
+        return False, "unparsed_fail_closed"
+    for line in output.splitlines():
+        cleaned = line.strip()
+        if not cleaned:
+            continue
+        # Strip light markdown wrappers around the verdict word (e.g. **PASS**: or `PASS`)
+        cleaned = cleaned.lstrip("#*_` \t")
+        # Remove closing emphasis right after the leading token (e.g. **PASS**: ok -> PASS: ok)
+        cleaned = re.sub(r"^(PASS|FAIL)[*_`]+", r"\1", cleaned, flags=re.IGNORECASE)
+        upper = cleaned.upper()
+        if re.match(r"^PASS(?:\s*[:\-–—]|\s|$)", upper):
+            return True, "pass"
+        if re.match(r"^FAIL(?:\s*[:\-–—]|\s|$)", upper):
+            return False, "fail"
+        return False, "unparsed_fail_closed"
+    return False, "unparsed_fail_closed"
 
 
 TIER_MODELS: Dict[str, Dict[str, str]] = {
@@ -45,6 +67,7 @@ class AgentRequest:
     model: Optional[str] = None
     tier: Optional[str] = None
     effort: Optional[str] = None
+    cwd: Optional[Path] = None
 
     def render_prompt(self) -> str:
         sections: List[str] = []
@@ -64,7 +87,8 @@ class AgentRequest:
             sections.append(
                 "## VERIFICATION TASK\n\n"
                 f"Criteria: {self.criteria or 'Verify the output meets the skill requirements.'}\n\n"
-                "Start your response with `PASS` or `FAIL` on the first line, followed by concise reasoning."
+                "Start your response with exactly 'PASS' or 'FAIL' as the first word on the first line "
+                "(any other format is treated as FAIL), followed by concise reasoning."
             )
         else:
             sections.append(
@@ -166,9 +190,15 @@ class DryRunAdapter(BaseAdapter):
         return AgentResult(
             ok=True,
             text=summary,
-            data={"skill": req.skill_ref, "adapter": target_adapter, "model": resolved_model},
+            data={
+                "skill": req.skill_ref,
+                "adapter": target_adapter,
+                "model": resolved_model,
+                "simulated": True,
+            },
             tokens_in=0,
             tokens_out=0,
+            usage_source="simulated",
         )
 
 
@@ -207,8 +237,12 @@ class MockAdapter(BaseAdapter):
                 data = {}
             else:
                 text = str(chosen)
-                ok = not text.upper().startswith("FAIL")
                 data = {}
+                if req.kind == "check":
+                    ok, verdict_status = parse_check_verdict(text)
+                    data["verdict_status"] = verdict_status
+                else:
+                    ok = not text.upper().startswith("FAIL")
             data.setdefault("model", resolved_model)
             data.setdefault("adapter", target_adapter)
             return AgentResult(ok=ok, text=text, data=data, tokens_in=t_in, tokens_out=estimate_tokens(text))
@@ -271,6 +305,8 @@ class CLIAdapter(BaseAdapter):
         elif self.name == "codex":
             if resolved_model:
                 base.extend(["--model", resolved_model])
+            if req.cwd is not None and "-C" not in base:
+                base.extend(["-C", str(req.cwd)])
             if self.json_usage and "--json" not in base:
                 base.append("--json")
         elif self.name == "gemini":
@@ -365,6 +401,7 @@ class CLIAdapter(BaseAdapter):
             proc = subprocess.run(
                 cmd,
                 input=None,
+                cwd=str(req.cwd) if req.cwd is not None else None,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -393,20 +430,18 @@ class CLIAdapter(BaseAdapter):
 
         output, parsed_data, api_usage = self._parse_json_payload(raw_stdout)
 
-        ok = True
-        if req.kind == "check" and output:
-            first_line = output.splitlines()[0].strip().upper()
-            if first_line.startswith("FAIL"):
-                ok = False
-            elif first_line.startswith("PASS"):
-                ok = True
-
         data: Dict[str, Any] = {
             "returncode": proc.returncode,
             "adapter": self.name,
             "model": resolve_model(self.name, model=req.model, tier=req.tier),
         }
         data.update(parsed_data)
+
+        if req.kind == "check":
+            ok, verdict_status = parse_check_verdict(output)
+            data["verdict_status"] = verdict_status
+        else:
+            ok = True
 
         if api_usage is not None:
             return AgentResult(

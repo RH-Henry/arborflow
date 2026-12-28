@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Set
 
 from arborflow.dsl import FlowSyntaxError, parse_flow
-from arborflow.tree import SkillTree, parse_frontmatter
+from arborflow.tree import PathSecurityError, SkillTree, parse_frontmatter
 
 
 @dataclass
@@ -34,6 +34,17 @@ def lint_tree(tree: SkillTree, max_depth: int = 4) -> List[LintIssue]:
     issues: List[LintIssue] = []
     referenced_skills: Set[Path] = set()
     flow_edges: Dict[Path, List[Path]] = {}
+
+    # 0. Report any external symlinks/paths rejected during tree scan
+    for link_path, target_path in tree.rejected_external_paths:
+        issues.append(
+            LintIssue(
+                severity="error",
+                code="AF104",
+                message=f"External symlink/path rejected (resolves outside allowed roots to '{target_path}').",
+                path=link_path,
+            )
+        )
 
     # 1. Check skills metadata & depth
     for skill in tree.skills.values():
@@ -88,22 +99,43 @@ def lint_tree(tree: SkillTree, max_depth: int = 4) -> List[LintIssue]:
                     )
                 )
 
-        # Check skill/rule/flow references
+        # Check skill/rule/flow references using separate type-strict resolvers
         edges: List[Path] = []
         for ref in inspection.skill_refs:
-            resolved = tree.resolve_skill(ref.target, relative_to=flow.path)
+            try:
+                if ref.kind in {"call", "check"}:
+                    resolved = tree.resolve_skill(ref.target, relative_to=flow.path)
+                elif ref.kind == "use":
+                    resolved = tree.resolve_rule(ref.target, relative_to=flow.path)
+                elif ref.kind == "run_flow":
+                    resolved = tree.resolve_flow(ref.target, relative_to=flow.path)
+                else:
+                    resolved = None
+            except PathSecurityError as exc:
+                issues.append(
+                    LintIssue(
+                        severity="error",
+                        code="AF104",
+                        message=str(exc),
+                        path=flow.path,
+                        line=ref.line,
+                    )
+                )
+                continue
+
             if resolved is None:
                 issues.append(
                     LintIssue(
                         severity="error",
                         code="AF102",
-                        message=f"Broken {ref.kind}() target '{ref.target}': file not found in skill tree.",
+                        message=f"Broken {ref.kind}() target '{ref.target}': matching file not found in skill tree.",
                         path=flow.path,
                         line=ref.line,
                     )
                 )
             else:
-                referenced_skills.add(resolved.resolve())
+                if ref.kind in {"call", "check"}:
+                    referenced_skills.add(resolved.resolve())
                 if ref.kind == "run_flow":
                     edges.append(resolved.resolve())
         flow_edges[flow.path.resolve()] = edges

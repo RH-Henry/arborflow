@@ -86,14 +86,19 @@ def cmd_init(args: argparse.Namespace) -> int:
     print("Next steps:")
     print(f"  arborflow check --root {root}")
     print(f"  arborflow sync --root {root}")
-    print(f"  arborflow run {flow_file} --root {root} --adapter mock")
+    print(f"  arborflow run {flow_file} --root {root} --adapter mock --auto-approve")
     return 0
+
+
+def _resolve_allowed_roots(args: argparse.Namespace, root: Path) -> List[Path]:
+    extra = [Path(r).resolve() for r in (getattr(args, "allow_root", None) or [])]
+    return [root, *extra]
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
     root = _resolve_skills_root(args)
     project_root = Path(args.project).resolve() if args.project else root.parent
-    tree = scan_skill_tree(root)
+    tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
     report = compute_token_report(tree, project_root)
 
     print("ArborFlow Token Budget Report")
@@ -109,7 +114,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
 def cmd_sync(args: argparse.Namespace) -> int:
     root = _resolve_skills_root(args)
     project_root = Path(args.project).resolve() if args.project else root.parent
-    tree = scan_skill_tree(root)
+    tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
     written = sync_targets(tree, project_root, targets=targets)
     report = compute_token_report(tree, project_root)
@@ -125,7 +130,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     root = _resolve_skills_root(args)
-    tree = scan_skill_tree(root)
+    tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
     issues = lint_tree(tree, max_depth=args.max_depth)
 
     errors = [i for i in issues if i.severity == "error"]
@@ -144,7 +149,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_graph(args: argparse.Namespace) -> int:
     root = _resolve_skills_root(args)
-    tree = scan_skill_tree(root)
+    tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
     if args.flow:
         print(render_flow_mermaid(Path(args.flow).resolve()))
     elif args.format == "mermaid":
@@ -170,7 +175,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         root = _resolve_skills_root(args)
     else:
         root = Path(args.root).resolve() if args.root else _infer_skills_root(flow_path)
-    tree = scan_skill_tree(root)
+    tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
     inputs = _parse_kv_inputs(args.input)
 
     mock_script = None
@@ -185,6 +190,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         json_usage=args.json_usage,
     )
 
+    parallel_policy = "allow" if args.allow_concurrent_writes else args.parallel_policy
     runner = FlowRunner(
         tree=tree,
         adapter=adapter,
@@ -196,12 +202,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         continuous=args.continuous,
         run_id=args.resume or args.run_id,
         resume=bool(args.resume),
+        allow_stale_resume=args.allow_stale_resume,
+        parallel_policy=parallel_policy,
         verbose=not args.quiet,
     )
     report = runner.run(flow_path)
 
+    if report.adapter == "dry-run":
+        mode_label = "SIMULATION (dry-run — no real CLIs, shell(), or checkpoints)"
+    elif report.simulated:
+        mode_label = "SIMULATION (mock)"
+    else:
+        mode_label = "LIVE EXECUTION"
+
     print("\nArborFlow Run Summary")
     print("=" * 42)
+    print(f"Mode              : {mode_label}")
     print(f"Run ID            : {report.run_id}")
     print(f"Adapter           : {report.adapter}")
     print(f"0-token flow ops  : {report.control_ops}")
@@ -241,6 +257,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         project_root=project_root,
         targets=targets,
         do_sync=not args.no_sync,
+        force=args.force,
     )
 
     print(f"Installed skill '{res.skill_name}' -> {res.installed_path}")
@@ -260,7 +277,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arborflow",
-        description="Hierarchical skill trees + 0-token Python-like workflow runtime for AI agents.",
+        description="Hierarchical skill trees + AST-sandboxed .flow workflow runtime (DSL sandbox, not OS isolation).",
     )
     parser.add_argument("--version", action="version", version=f"arborflow {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -279,12 +296,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--project", default=None, help="Project root directory")
     p_add.add_argument("--targets", default="agents,claude,cursor", help="Comma-separated sync targets")
     p_add.add_argument("--no-sync", action="store_true", help="Skip automatic router sync")
+    p_add.add_argument("--force", action="store_true", help="Replace an existing installed skill directory safely via staged backup")
     p_add.set_defaults(func=cmd_add)
 
     p_stats = sub.add_parser("stats", help="Show context token savings (flat vs ArborFlow tree)")
     p_stats.add_argument("--root", default="skills", help="Skills root directory")
     p_stats.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Inspect global ~/.arborflow/skills")
     p_stats.add_argument("--project", default=None, help="Project root directory")
+    p_stats.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_stats.set_defaults(func=cmd_stats)
 
     p_sync = sub.add_parser("sync", help="Compile & sync compact routing index to AGENTS.md / CLAUDE.md / Cursor")
@@ -292,12 +311,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Sync global ~/.arborflow/skills")
     p_sync.add_argument("--project", default=None, help="Project root directory")
     p_sync.add_argument("--targets", default="agents,claude,cursor", help="Comma-separated targets: agents,claude,cursor")
+    p_sync.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_sync.set_defaults(func=cmd_sync)
 
     p_check = sub.add_parser("check", help="Statically validate skills and .flow workflows")
     p_check.add_argument("--root", default="skills", help="Skills root directory")
     p_check.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Check global ~/.arborflow/skills")
     p_check.add_argument("--max-depth", type=int, default=4, help="Recommended max skill folder depth")
+    p_check.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_check.set_defaults(func=cmd_check)
 
     p_graph = sub.add_parser("graph", help="Render ASCII skill tree or Mermaid workflow graph")
@@ -305,12 +326,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_graph.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Graph global ~/.arborflow/skills")
     p_graph.add_argument("--flow", default=None, help="Path to a specific .flow file for Mermaid graph")
     p_graph.add_argument("--format", choices=["ascii", "mermaid"], default="ascii")
+    p_graph.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_graph.set_defaults(func=cmd_graph)
 
     p_run = sub.add_parser("run", help="Execute a .flow workflow with 0-token control flow")
     p_run.add_argument("flow", help="Path to .flow file")
     p_run.add_argument("--root", default=None, help="Skills root directory (auto-detected if omitted)")
     p_run.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Resolve skills against global ~/.arborflow/skills")
+    p_run.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_run.add_argument(
         "--adapter",
         choices=["mock", "dry-run", "claude", "codex", "gemini", "custom"],
@@ -328,6 +351,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--json-usage", action="store_true", help="Request JSON output from claude/codex CLIs to record exact API token & cache usage")
     p_run.add_argument("--run-id", default=None, help="Custom run ID for checkpointing")
     p_run.add_argument("--resume", default=None, help="Resume an existing run ID from checkpoint (0-token replay)")
+    p_run.add_argument("--allow-stale-resume", action="store_true", help="Allow resuming even if .flow hash changed (modified steps still invalidate)")
+    p_run.add_argument(
+        "--parallel-policy",
+        choices=["serialize", "fail", "allow"],
+        default="serialize",
+        help="Policy for concurrent live call() steps sharing a working directory (default: serialize)",
+    )
+    p_run.add_argument(
+        "--allow-concurrent-writes",
+        action="store_true",
+        help="Shortcut for --parallel-policy allow (permit concurrent live call() steps in same cwd)",
+    )
     p_run.add_argument("--timeout", type=int, default=300, help="Per-call CLI timeout in seconds")
     p_run.add_argument("--quiet", action="store_true", help="Suppress step-by-step logs")
     p_run.set_defaults(func=cmd_run)

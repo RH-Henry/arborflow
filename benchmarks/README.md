@@ -19,6 +19,17 @@ Every submission must strictly separate **`measured`** metrics (real API JSON co
 
 ---
 
+## Commit & Test Suite Matrix
+
+| ArborFlow Commit | Unit Tests | Live LLM Benchmarks Run on This Commit |
+| :--- | :---: | :--- |
+| **`7a0a015`** | 29 passed | Helium Medium v3 (24 runs, incl. 3D S4 double-blind) |
+| **`1451a6d`** | 29 passed | GPT-6 Luna v3 initial (24 runs, incl. 3D S4 double-blind PNGs) |
+| **`4964a75`** | 29 passed | GPT-6 Luna v3.1 (78 CI95 + 18 ref runs) & Terra v3.1 (48 CI95 runs) |
+| **Hardening release (latest `main`)** | **36 passed** | Unit & regression tests only — **no retroactive live LLM benchmark claimed** |
+
+---
+
 ## How to Contribute a Benchmark (PR Guide)
 
 Community benchmarks on new models, CLIs, and native skill-loading baselines are **very welcome**!

@@ -3,15 +3,85 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 ALWAYS_ON_DIRS = {"always-on", "always_on", "permanent", "regles-permanentes"}
 ALWAYS_FILE_NAMES = {"_always.md", "always.md"}
 SKILL_FILE_NAMES = {"SKILL.md", "skill.md"}
+
+
+class PathSecurityError(ValueError):
+    """Raised when a path escapes or symlinks outside explicitly authorized roots."""
+
+
+def atomic_write_text(target: Path, content: str) -> None:
+    """Atomically write UTF-8 text to target using a sibling temp file, fsync, and os.replace."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _check_no_null_bytes(raw: str | Path, *, label: str = "path") -> None:
+    if "\x00" in str(raw):
+        raise PathSecurityError(f"Security error: {label} contains null byte.")
+
+
+def _normalize_roots(allowed_roots: Sequence[Path]) -> Tuple[Path, ...]:
+    resolved: List[Path] = []
+    for root in allowed_roots:
+        _check_no_null_bytes(root, label="allowed root")
+        r = Path(root).resolve()
+        if r not in resolved:
+            resolved.append(r)
+    return tuple(resolved)
+
+
+def is_within_roots(path: Path, allowed_roots: Sequence[Path]) -> bool:
+    """Return True if path (after resolving all symlinks) stays inside any allowed root."""
+    if "\x00" in str(path):
+        return False
+    resolved = path.resolve(strict=False)
+    for root in allowed_roots:
+        root_resolved = Path(root).resolve(strict=False)
+        if resolved == root_resolved or resolved.is_relative_to(root_resolved):
+            return True
+    return False
+
+
+def ensure_within_roots(path: Path, allowed_roots: Sequence[Path], *, label: str = "path") -> Path:
+    """Resolve path (following symlinks) and raise PathSecurityError if it leaves allowed_roots."""
+    _check_no_null_bytes(path, label=label)
+    if not allowed_roots:
+        raise PathSecurityError(f"Security error: no allowed roots configured for {label} '{path}'.")
+    resolved = path.resolve(strict=False)
+    if not is_within_roots(resolved, allowed_roots):
+        raise PathSecurityError(
+            f"Security error: {label} '{path}' resolves to '{resolved}', outside allowed root(s)."
+        )
+    return resolved
 
 
 def estimate_tokens(text: str) -> int:
@@ -63,6 +133,10 @@ def extract_first_summary(text: str) -> str:
     return "No description"
 
 
+def _is_windows_drive_path(text: str) -> bool:
+    return bool(re.match(r"^[a-zA-Z]:", text))
+
+
 @dataclass
 class SkillNode:
     skill_id: str
@@ -97,56 +171,197 @@ class SkillTree:
     skills: Dict[str, SkillNode] = field(default_factory=dict)
     flows: Dict[str, FlowNode] = field(default_factory=dict)
     rules: List[RuleNode] = field(default_factory=list)
+    allowed_roots: Tuple[Path, ...] = field(default_factory=tuple)
+    rejected_external_paths: List[Tuple[Path, Path]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.root = Path(self.root).resolve()
+        if self.allowed_roots:
+            roots = _normalize_roots(self.allowed_roots)
+            if self.root not in roots:
+                roots = (self.root, *roots)
+            self.allowed_roots = roots
+        else:
+            self.allowed_roots = (self.root,)
+
+    @staticmethod
+    def _is_lexically_within_roots(path: Path, allowed_roots: Sequence[Path]) -> bool:
+        norm = Path(os.path.normpath(str(path)))
+        for root in allowed_roots:
+            root_norm = Path(os.path.normpath(str(Path(root).resolve(strict=False))))
+            if norm == root_norm or norm.is_relative_to(root_norm):
+                return True
+        return False
+
+    def _collect_confined_candidates(
+        self,
+        cleaned: str,
+        relative_to: Optional[Path],
+        expand_fn,
+        *,
+        label: str,
+    ) -> List[Path]:
+        if not cleaned or "\x00" in cleaned:
+            raise PathSecurityError(f"Security error: invalid empty or null-byte {label} reference.")
+
+        if Path(cleaned).is_absolute() or cleaned.startswith("/") or _is_windows_drive_path(cleaned):
+            abs_cand = Path(cleaned)
+            ensure_within_roots(abs_cand, self.allowed_roots, label=label)
+            candidates: List[Path] = []
+            for cand in expand_fn(abs_cand):
+                candidates.append(ensure_within_roots(cand, self.allowed_roots, label=label))
+            return candidates
+
+        base_dirs: List[Path] = []
+        if relative_to is not None:
+            resolved_rel = ensure_within_roots(relative_to, self.allowed_roots, label="relative base")
+            base_dir = resolved_rel if resolved_rel.is_dir() else resolved_rel.parent
+            base_raw = base_dir / cleaned
+            root_raw = self.root / cleaned
+            base_lex = self._is_lexically_within_roots(base_raw, self.allowed_roots)
+            root_lex = self._is_lexically_within_roots(root_raw, self.allowed_roots)
+            base_in = is_within_roots(base_raw, self.allowed_roots)
+            root_in = is_within_roots(root_raw, self.allowed_roots)
+            # If a path is lexically inside an allowed root yet resolves outside, it escaped via symlink!
+            if (base_lex and not base_in) or (root_lex and not root_in):
+                raise PathSecurityError(
+                    f"Security error: {label} reference '{cleaned}' escapes allowed root(s) via symlink."
+                )
+            if not base_in and not root_in:
+                raise PathSecurityError(
+                    f"Security error: {label} reference '{cleaned}' resolves outside allowed root(s)."
+                )
+            if base_in:
+                base_dirs.append(base_dir)
+            if root_in and self.root not in base_dirs:
+                base_dirs.append(self.root)
+        else:
+            if not is_within_roots(self.root / cleaned, self.allowed_roots):
+                raise PathSecurityError(
+                    f"Security error: {label} reference '{cleaned}' resolves outside allowed root(s)."
+                )
+            base_dirs.append(self.root)
+
+        candidates = []
+        for base in base_dirs:
+            raw_target = base / cleaned
+            for cand in expand_fn(raw_target):
+                resolved_cand = ensure_within_roots(cand, self.allowed_roots, label=label)
+                if resolved_cand not in candidates:
+                    candidates.append(resolved_cand)
+        return candidates
 
     def resolve_skill(self, ref: str, relative_to: Optional[Path] = None) -> Optional[Path]:
-        """Resolve a skill or markdown rule reference by ID or relative path."""
+        """Resolve ONLY skill files (SKILL.md / skill.md) strictly within allowed_roots."""
         cleaned = ref.strip().replace("\\", "/")
+        if not cleaned or "\x00" in cleaned:
+            raise PathSecurityError("Security error: invalid empty or null-byte skill reference.")
 
         # 1. Exact ID match in discovered skills
         if cleaned in self.skills:
-            return self.skills[cleaned].path
+            return ensure_within_roots(self.skills[cleaned].path, self.allowed_roots, label="skill")
 
-        # 2. Match without trailing /SKILL.md
-        if cleaned.endswith("/SKILL.md"):
-            trimmed = cleaned[: -len("/SKILL.md")]
-            if trimmed in self.skills:
-                return self.skills[trimmed].path
+        # 2. Match without trailing /SKILL.md or /skill.md
+        for fname in SKILL_FILE_NAMES:
+            suffix = f"/{fname}"
+            if cleaned.endswith(suffix):
+                trimmed = cleaned[: -len(suffix)]
+                if trimmed in self.skills:
+                    return ensure_within_roots(self.skills[trimmed].path, self.allowed_roots, label="skill")
 
-        # 3. Relative to calling flow directory
-        candidates: List[Path] = []
-        if relative_to is not None:
-            base_dir = relative_to if relative_to.is_dir() else relative_to.parent
-            candidates.append((base_dir / cleaned).resolve())
-            candidates.append((base_dir / cleaned / "SKILL.md").resolve())
+        # 3. Confined relative/absolute path checks (ONLY SKILL.md / skill.md)
+        def _expand_skill(target: Path) -> List[Path]:
+            return [target, target / "SKILL.md", target / "skill.md"]
 
-        # 4. Relative to skills root
-        candidates.append((self.root / cleaned).resolve())
-        candidates.append((self.root / cleaned / "SKILL.md").resolve())
-
+        candidates = self._collect_confined_candidates(cleaned, relative_to, _expand_skill, label="skill")
         for cand in candidates:
-            if cand.is_file():
+            if cand.name in SKILL_FILE_NAMES and cand.is_file():
                 return cand
 
-        # 5. Fallback suffix match (e.g. "1.modeling" if unique)
-        matches = [
-            node.path
-            for sid, node in self.skills.items()
-            if sid == cleaned or sid.endswith("/" + cleaned) or node.name == cleaned
-        ]
-        if len(matches) == 1:
-            return matches[0]
+        # 4. Fallback unique suffix match (only for simple non-traversal relative names)
+        if (
+            ".." not in cleaned.split("/")
+            and not cleaned.startswith("/")
+            and not Path(cleaned).is_absolute()
+            and not _is_windows_drive_path(cleaned)
+        ):
+            matches = [
+                ensure_within_roots(node.path, self.allowed_roots, label="skill")
+                for sid, node in self.skills.items()
+                if sid == cleaned or sid.endswith("/" + cleaned) or node.name == cleaned
+            ]
+            if len(matches) == 1:
+                return matches[0]
         return None
 
-    def get_inherited_rules(self, target_path: Path) -> List[Path]:
+    def resolve_rule(self, ref: str, relative_to: Optional[Path] = None) -> Optional[Path]:
+        """Resolve ONLY markdown rule files (excluding SKILL.md) strictly within allowed_roots."""
+        cleaned = ref.strip().replace("\\", "/")
+        if not cleaned or "\x00" in cleaned:
+            raise PathSecurityError("Security error: invalid empty or null-byte rule reference.")
+
+        # 1. Exact rule_id match in discovered rules
+        for rule in self.rules:
+            if rule.rule_id == cleaned:
+                return ensure_within_roots(rule.path, self.allowed_roots, label="rule")
+
+        # 2. Confined path checks (.md only, never SKILL.md / skill.md)
+        def _expand_rule(target: Path) -> List[Path]:
+            out = [target]
+            if target.suffix.lower() != ".md":
+                out.append(target.with_name(target.name + ".md"))
+            return out
+
+        candidates = self._collect_confined_candidates(cleaned, relative_to, _expand_rule, label="rule")
+        for cand in candidates:
+            if cand.suffix.lower() == ".md" and cand.name not in SKILL_FILE_NAMES and cand.is_file():
+                return cand
+        return None
+
+    def resolve_flow(self, ref: str, relative_to: Optional[Path] = None) -> Optional[Path]:
+        """Resolve ONLY .flow workflow files strictly within allowed_roots."""
+        cleaned = ref.strip().replace("\\", "/")
+        if not cleaned or "\x00" in cleaned:
+            raise PathSecurityError("Security error: invalid empty or null-byte flow reference.")
+
+        # 1. Exact flow_id match in discovered flows
+        trimmed = cleaned[:-5] if cleaned.endswith(".flow") else cleaned
+        if trimmed in self.flows:
+            return ensure_within_roots(self.flows[trimmed].path, self.allowed_roots, label="flow")
+
+        # 2. Confined path checks (.flow only)
+        def _expand_flow(target: Path) -> List[Path]:
+            out = [target]
+            if target.suffix != ".flow":
+                out.append(target.with_name(target.name + ".flow"))
+            return out
+
+        candidates = self._collect_confined_candidates(cleaned, relative_to, _expand_flow, label="flow")
+        for cand in candidates:
+            if cand.suffix == ".flow" and cand.is_file():
+                return cand
+        return None
+
+    def get_inherited_rules(self, target_path: Path, *, skip_external: bool = False) -> List[Path]:
         """Collect global always-on rules + ancestor _always.md rules from root to target."""
         resolved_root = self.root.resolve()
-        resolved_target = target_path.resolve()
+        resolved_target = ensure_within_roots(target_path, self.allowed_roots, label="skill target")
         collected: List[Path] = []
+        seen: set[Path] = set()
 
         # 1. Global always-on directory rules
         for rule in self.rules:
             if rule.scope == "global":
-                collected.append(rule.path)
+                if not is_within_roots(rule.path, self.allowed_roots):
+                    if skip_external:
+                        continue
+                    raise PathSecurityError(
+                        f"Security error: rule '{rule.path}' resolves outside allowed root(s)."
+                    )
+                rpath = rule.path.resolve()
+                if rpath not in seen:
+                    seen.add(rpath)
+                    collected.append(rpath)
 
         # 2. Walk from root down to target's directory collecting _always.md
         try:
@@ -158,10 +373,19 @@ class SkillTree:
         for part in ("",) + rel_parts:
             if part:
                 current = current / part
-            for fname in ALWAYS_FILE_NAMES:
+            for fname in sorted(ALWAYS_FILE_NAMES):
                 candidate = current / fname
-                if candidate.is_file() and candidate.resolve() not in [p.resolve() for p in collected]:
-                    collected.append(candidate)
+                if candidate.is_symlink() or candidate.exists():
+                    if not is_within_roots(candidate, self.allowed_roots):
+                        if skip_external:
+                            continue
+                        raise PathSecurityError(
+                            f"Security error: rule '{candidate}' resolves outside allowed root(s)."
+                        )
+                    cand_resolved = candidate.resolve()
+                    if cand_resolved.is_file() and cand_resolved not in seen:
+                        seen.add(cand_resolved)
+                        collected.append(cand_resolved)
 
         return collected
 
@@ -172,19 +396,54 @@ class SkillTree:
         return sum(r.tokens for r in self.rules if r.scope == "global")
 
 
-def scan_skill_tree(root: Path) -> SkillTree:
-    """Recursively scan a skills root directory for rules, skills, and .flow workflows."""
-    root = root.resolve()
-    tree = SkillTree(root=root)
+def scan_skill_tree(root: Path, allowed_roots: Optional[Sequence[Path]] = None) -> SkillTree:
+    """Recursively scan a skills root directory without following external symlinks."""
+    root = Path(root).resolve()
+    roots = _normalize_roots(allowed_roots) if allowed_roots else (root,)
+    if root not in roots:
+        roots = (root, *roots)
+    tree = SkillTree(root=root, allowed_roots=roots)
     if not root.exists():
         return tree
 
+    discovered_files: List[Path] = []
+    seen_rejected: set[Tuple[Path, Path]] = set()
+
+    def _record_rejected(entry: Path) -> None:
+        resolved = entry.resolve(strict=False)
+        pair = (entry, resolved)
+        if pair not in seen_rejected:
+            seen_rejected.add(pair)
+            tree.rejected_external_paths.append(pair)
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        cur_dir = Path(dirpath)
+        kept_dirs: List[str] = []
+        for dname in sorted(dirnames):
+            if dname.startswith("."):
+                continue
+            dpath = cur_dir / dname
+            if dpath.is_symlink():
+                if not is_within_roots(dpath, tree.allowed_roots):
+                    _record_rejected(dpath)
+                # Never descend into symlinked directories (avoids cycles and external escape)
+                continue
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            fpath = cur_dir / fname
+            if fpath.is_symlink() or not is_within_roots(fpath, tree.allowed_roots):
+                if not is_within_roots(fpath, tree.allowed_roots):
+                    _record_rejected(fpath)
+                    continue
+            if fpath.is_file():
+                discovered_files.append(fpath)
+
     # First pass: collect global always-on rules and scoped _always.md rules
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if any(part.startswith(".") for part in path.relative_to(root).parts):
-            continue
+    for path in sorted(discovered_files):
         rel = path.relative_to(root)
         parts = rel.parts
 
@@ -211,12 +470,8 @@ def scan_skill_tree(root: Path) -> SkillTree:
             )
 
     # Second pass: collect skills and .flow workflows
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+    for path in sorted(discovered_files):
         rel = path.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts):
-            continue
 
         if path.name in SKILL_FILE_NAMES:
             content = path.read_text(encoding="utf-8")
@@ -224,7 +479,7 @@ def scan_skill_tree(root: Path) -> SkillTree:
             skill_id = rel.parent.as_posix() if rel.parent != Path(".") else path.stem
             name = meta.get("name") or rel.parent.name or path.stem
             desc = extract_first_summary(content)
-            inherited = tree.get_inherited_rules(path)
+            inherited = tree.get_inherited_rules(path, skip_external=True)
             tree.skills[skill_id] = SkillNode(
                 skill_id=skill_id,
                 name=name,

@@ -87,7 +87,7 @@ skills/
    ```bash
    python3 scripts/arborflow.py check --root skills
    ```
-   Fix any broken skill paths (`AF102`), unbounded loops (`AF101`), or missing descriptions (`AF001`).
+   Fix any broken skill paths (`AF102`), external symlink rejections (`AF104`), unbounded loops (`AF101`), or missing descriptions (`AF001`).
 5. **Compile minimal routers & measure token savings**:
    ```bash
    python3 scripts/arborflow.py sync --root skills --targets agents,claude,cursor
@@ -95,28 +95,28 @@ skills/
    ```
 6. **Verify execution (0-token control flow)**:
    ```bash
-   python3 scripts/arborflow.py run skills/<path>/<name>.flow --root skills --adapter mock
+   python3 scripts/arborflow.py run skills/<path>/<name>.flow --root skills --adapter mock --auto-approve
    ```
 
 ---
 
 ## Workflow Authoring Guide (How to Program `.flow` Files)
 
-`.flow` uses a **safe, sandboxed subset of Python** executed in **0 tokens**. Only `call()`, `check()`, and `parallel()` invoke an LLM agent (injecting *only* the target `SKILL.md` + inherited `always-on/` and `_always.md` rules).
+`.flow` uses an **AST-sandboxed subset of Python** executed in **0 tokens** *(DSL sandbox, not OS isolation — use containers/VMs/CLI sandboxes to isolate downstream agent CLIs or opt-in `shell()` commands)*. Only `call()`, `check()`, and `parallel()` invoke an LLM agent (injecting *only* the target `SKILL.md` + inherited `always-on/` and `_always.md` rules).
 
 ### 1. Allowed Primitives
 
 | Primitive | Tokens | Purpose & Return Value |
 | :--- | :---: | :--- |
 | `x = input("name", default)` | 0 | Read CLI `--input name=val` or fallback default |
-| `use("path/to/rule.md")` | 0 | Attach an extra rule file for subsequent calls |
-| `res = call("domain/skill", k=v)` | LLM | Run agent with ONLY that skill + inherited rules. Returns `AgentResult` |
-| `verdict = check("domain/skill", criteria="...", target=x)` | LLM | Run verification (`PASS`/`FAIL`). `verdict.ok` is `True` or `False` |
-| `a, b = parallel(call(...), call(...))` | LLM | Execute multiple `call()`/`check()` concurrently; unpacks into variables |
-| `if gate("Approve?"):` | 0 | Pause for human confirmation (`True`/`False`) |
+| `use("path/to/rule.md")` | 0 | Attach an extra `.md` rule file inside allowed roots for subsequent calls |
+| `res = call("domain/skill", k=v, cwd="...")` | LLM | Run agent with ONLY that skill + inherited rules. Returns `AgentResult` |
+| `verdict = check("domain/skill", criteria="...", target=x)` | LLM | Fail-closed verification: `verdict.ok` is `True` **only** when output starts with `PASS` |
+| `a, b = parallel(call(...), call(...))` | LLM | Concurrent calls; preserves sibling checkpoints on partial failure; serializes shared live `cwd` by default |
+| `if gate("Approve?"):` | 0 | Pause for human confirmation (`True`/`False`; fails closed on EOF; invalidated if upstream/prompt changes) |
 | `log(f"Step done: {x}")` | 0 | Print progress log |
-| `shell("cmd")` | 0 | Run local shell command (opt-in via `--allow-shell`); returns `AgentResult` |
-| `run_flow("other.flow", k=v)` | 0 | Invoke a nested `.flow` file and capture its `return` value |
+| `shell("cmd")` | 0 | Run local shell command (opt-in via `--allow-shell`, skipped in `dry-run`, checkpointed on resume); returns `AgentResult` |
+| `run_flow("other.flow", k=v)` | 0 | Invoke a nested `.flow` file inside allowed roots and capture its `return` value |
 
 ### 2. Accessing `AgentResult` & Safe Helpers (0 Tokens)
 - Every `call()`, `check()`, and `shell()` returns an `AgentResult` with attributes:
@@ -166,8 +166,9 @@ if gate("Approve preview before final render?"):
 ## CLI Commands Quick Reference
 
 - `init --root skills` — Scaffold a starter skill tree and demo `.flow`
-- `check --root skills` — Lint syntax, skill paths, loop bounds, cycles, and depth
-- `sync --root skills --targets agents,claude,cursor` — Update managed routing blocks (inlining `always-on/` rules) in `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/arborflow.mdc`
-- `stats --root skills` — Report exact flat-vs-tree context token savings
+- `add <src> --into <branch> [--force]` — Install safely (refuses overwrite without `--force`; rejects escaping symlinks)
+- `check --root skills [--allow-root <dir>]` — Lint syntax, type-strict paths, escaping symlinks (`AF104`), loop bounds, cycles, and depth
+- `sync --root skills --targets agents,claude,cursor [--allow-root <dir>]` — Atomically compile `_brief.md` and update managed routing blocks
+- `stats --root skills [--allow-root <dir>]` — Report flat-vs-tree context token savings
 - `graph --root skills [--flow path.flow --format mermaid]` — Render ASCII tree or Mermaid flowchart
-- `run path.flow --adapter mock|dry-run|claude|codex|gemini|custom [--resume <run_id>]` — Execute workflow with checkpointing
+- `run path.flow --adapter mock|dry-run|claude|codex|gemini|custom [--resume <run_id>] [--allow-stale-resume] [--allow-root <dir>] [--parallel-policy serialize|fail|allow] [--allow-concurrent-writes]` — Execute workflow with atomic, fingerprinted checkpoints (`dry-run` skips `shell()` and checkpoints)

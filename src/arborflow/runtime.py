@@ -9,14 +9,21 @@ import operator
 import subprocess
 import sys
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from arborflow.adapters import AgentRequest, AgentResult, BaseAdapter, build_adapter
+from arborflow.adapters import (
+    AdapterExecutionError,
+    AgentRequest,
+    AgentResult,
+    BaseAdapter,
+    build_adapter,
+    resolve_model,
+)
 from arborflow.dsl import parse_flow
-from arborflow.tree import SkillTree
+from arborflow.tree import SkillTree, atomic_write_text, ensure_within_roots
 
 
 class _BreakSignal(Exception):
@@ -54,6 +61,7 @@ class RunReport:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     usage_source: str = "estimated"
+    simulated: bool = False
     return_value: Any = None
     logs: List[str] = field(default_factory=list)
     state_file: Optional[Path] = None
@@ -80,6 +88,20 @@ _CMP_OPS = {
 }
 
 
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _digest_value(val: Any) -> Any:
+    if isinstance(val, AgentResult):
+        return {"ok": val.ok, "text": val.text, "data": val.data}
+    if isinstance(val, (list, tuple)):
+        return [_digest_value(v) for v in val]
+    if isinstance(val, dict):
+        return {str(k): _digest_value(v) for k, v in sorted(val.items(), key=lambda kv: str(kv[0]))}
+    return val
+
+
 class FlowRunner:
     """Executes .flow ASTs deterministically in 0 tokens, invoking agents only on call/check/parallel."""
 
@@ -97,9 +119,14 @@ class FlowRunner:
         state_dir: Optional[Path] = None,
         run_id: Optional[str] = None,
         resume: bool = False,
+        allow_stale_resume: bool = False,
+        parallel_policy: str = "serialize",
+        workspace_root: Optional[Path] = None,
         gate_handler: Optional[Callable[[str], bool]] = None,
         verbose: bool = True,
     ):
+        if parallel_policy not in {"serialize", "fail", "allow"}:
+            raise ValueError(f"Invalid parallel_policy '{parallel_policy}'. Use serialize, fail, or allow.")
         self.tree = tree
         self.adapter = adapter
         self.inputs = dict(inputs or {})
@@ -113,6 +140,9 @@ class FlowRunner:
         self.state_dir = state_dir or (tree.root.parent / ".arborflow" / "runs")
         self.run_id = run_id or uuid.uuid4().hex[:10]
         self.resume = resume
+        self.allow_stale_resume = allow_stale_resume
+        self.parallel_policy = parallel_policy
+        self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else self.tree.root.parent.resolve()
         self.gate_handler = gate_handler
         self.verbose = verbose
         self._adapter_cache: Dict[str, BaseAdapter] = {adapter.name: adapter}
@@ -125,30 +155,72 @@ class FlowRunner:
         self._checkpoints: Dict[str, Dict[str, Any]] = {}
         self._current_flow_path: Optional[Path] = None
         self._flow_sha256: str = ""
+        self._execution_digest: str = ""
         self._report: Optional[RunReport] = None
 
+    def _is_simulated(self) -> bool:
+        return self.adapter.name in {"mock", "dry-run"}
+
+    def _is_dry_run(self) -> bool:
+        return self.adapter.name == "dry-run"
+
+    def _inputs_sha256(self) -> str:
+        raw = json.dumps(_digest_value(self.inputs), sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+    def _advance_digest(self, *parts: Any) -> None:
+        payload = json.dumps([_digest_value(p) for p in parts], sort_keys=True, ensure_ascii=False, default=str)
+        self._execution_digest = hashlib.sha256(
+            f"{self._execution_digest}|{payload}".encode("utf-8")
+        ).hexdigest()[:32]
+
     def run(self, flow_path: Path) -> RunReport:
-        flow_path = flow_path.resolve()
+        flow_path = ensure_within_roots(Path(flow_path), self.tree.allowed_roots, label="flow file")
+        if flow_path.suffix != ".flow" or not flow_path.is_file():
+            raise FlowRuntimeError(f"Flow file not found or invalid extension: '{flow_path}'")
         self._current_flow_path = flow_path
         source = flow_path.read_text(encoding="utf-8")
         self._flow_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+        self._execution_digest = hashlib.sha256(self._inputs_sha256().encode("utf-8")).hexdigest()[:32]
         inspection = parse_flow(source, path=flow_path)
 
-        state_file = self.state_dir / f"{self.run_id}.json"
+        state_file = None if self._is_dry_run() else (self.state_dir / f"{self.run_id}.json")
         self._report = RunReport(
             run_id=self.run_id,
             flow_path=flow_path,
             adapter=self.adapter.name,
+            simulated=self._is_simulated(),
+            usage_source="simulated" if self._is_dry_run() else "estimated",
             state_file=state_file,
         )
 
-        if self.resume and state_file.is_file():
-            saved = json.loads(state_file.read_text(encoding="utf-8"))
+        if self.resume and not self._is_dry_run() and state_file is not None and state_file.is_file():
+            try:
+                saved = json.loads(state_file.read_text(encoding="utf-8"))
+                if not isinstance(saved, dict):
+                    raise ValueError("top-level checkpoint JSON must be an object")
+            except (json.JSONDecodeError, OSError, ValueError) as exc:
+                raise FlowRuntimeError(f"Corrupted checkpoint file '{state_file}': {exc}") from exc
+
+            saved_sim = saved.get("simulated")
+            if saved_sim is not None and bool(saved_sim) != self._is_simulated():
+                saved_mode = "simulated" if saved_sim else "live"
+                cur_mode = "simulated" if self._is_simulated() else "live"
+                raise FlowRuntimeError(
+                    f"Refusing to resume a {saved_mode} checkpoint with a {cur_mode} adapter "
+                    f"(saved adapter='{saved.get('adapter')}', current='{self.adapter.name}')."
+                )
+
             saved_hash = saved.get("flow_sha256")
             if saved_hash and saved_hash != self._flow_sha256:
+                if not self.allow_stale_resume:
+                    raise FlowRuntimeError(
+                        f"Flow '{flow_path.name}' changed since checkpoint (was {saved_hash}, now {self._flow_sha256}). "
+                        "Start a new --run-id or pass --allow-stale-resume (modified steps will still invalidate)."
+                    )
                 self._emit(
                     f"[warn] '{flow_path.name}' changed since checkpoint (was {saved_hash}, now {self._flow_sha256}). "
-                    "Positional step keys may shift."
+                    "Re-checking per-step fingerprints."
                 )
             self._checkpoints = dict(saved.get("checkpoints", {}))
 
@@ -161,14 +233,15 @@ class FlowRunner:
         return self._report
 
     def _save_state(self) -> None:
-        if not self._report or not self._report.state_file:
+        if self._is_dry_run() or not self._report or not self._report.state_file:
             return
-        self._report.state_file.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "run_id": self.run_id,
             "flow": str(self._current_flow_path),
             "flow_sha256": self._flow_sha256,
+            "inputs_sha256": self._inputs_sha256(),
             "adapter": self.adapter.name,
+            "simulated": self._is_simulated(),
             "checkpoints": self._checkpoints,
             "stats": {
                 "control_ops": self._report.control_ops,
@@ -180,9 +253,13 @@ class FlowRunner:
                 "cache_read_tokens": self._report.cache_read_tokens,
                 "cache_write_tokens": self._report.cache_write_tokens,
                 "usage_source": self._report.usage_source,
+                "simulated": self._report.simulated,
             },
         }
-        self._report.state_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        atomic_write_text(
+            self._report.state_file,
+            json.dumps(payload, indent=2, ensure_ascii=False),
+        )
 
     def _emit(self, message: str) -> None:
         if self._report is not None:
@@ -381,11 +458,12 @@ class FlowRunner:
         if fname == "use":
             if not args:
                 raise FlowRuntimeError("use() requires a rule path.")
-            resolved = self.tree.resolve_skill(str(args[0]), relative_to=self._current_flow_path)
+            resolved = self.tree.resolve_rule(str(args[0]), relative_to=self._current_flow_path)
             if not resolved:
                 raise FlowRuntimeError(f"Rule file not found for use('{args[0]}').")
             if resolved not in self.extra_rules:
                 self.extra_rules.append(resolved)
+                self._advance_digest("use", str(resolved))
             self._emit(f"[rule] Attached rule: {resolved.name}")
             return True
         if fname == "input":
@@ -404,17 +482,64 @@ class FlowRunner:
         if fname == "shell":
             if not self.allow_shell:
                 raise FlowRuntimeError("shell() is disabled by default. Pass --allow-shell to enable.")
+            assert self._report is not None
             cmd = str(args[0])
-            proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=False)
-            return AgentResult(
+            self._step_counter += 1
+            step_key = f"step_{self._step_counter}:shell"
+            fp = hashlib.sha256(
+                json.dumps(
+                    ["shell", cmd, str(self.workspace_root), self._is_simulated(), self._execution_digest],
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()[:24]
+
+            if self._is_dry_run():
+                self._emit(f"[dry-run] Would run shell: {cmd}")
+                self._advance_digest(step_key, fp, True, f"[dry-run] shell: {cmd}")
+                return AgentResult(
+                    ok=True,
+                    text=f"[dry-run] shell: {cmd}",
+                    data={"simulated": True, "command": cmd},
+                    usage_source="simulated",
+                )
+
+            if step_key in self._checkpoints:
+                saved_entry = self._checkpoints[step_key]
+                saved_sim = bool(saved_entry.get("simulated", self._is_simulated()))
+                if saved_entry.get("fingerprint") == fp and saved_sim == self._is_simulated():
+                    cached_res = AgentResult.from_dict(saved_entry)
+                    self._report.cached_replays += 1
+                    self._emit(f"[resume:0-tok] Replayed shell('{cmd}') from checkpoint")
+                    self._advance_digest(step_key, fp, cached_res.ok, cached_res.text)
+                    return cached_res
+                self._emit(f"[resume:invalidated] Checkpoint for shell('{cmd}') invalidated; re-executing.")
+                self._checkpoints.pop(step_key, None)
+
+            proc = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(self.workspace_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            res = AgentResult(
                 ok=proc.returncode == 0,
                 text=(proc.stdout or proc.stderr or "").strip(),
-                data={"returncode": proc.returncode},
+                data={"returncode": proc.returncode, "command": cmd},
+                usage_source="estimated",
             )
+            entry = res.to_dict()
+            entry["fingerprint"] = fp
+            entry["simulated"] = self._is_simulated()
+            self._checkpoints[step_key] = entry
+            self._advance_digest(step_key, fp, res.ok, res.text)
+            self._save_state()
+            return res
         if fname == "run_flow":
             if not args:
                 raise FlowRuntimeError("run_flow() requires a .flow path.")
-            sub_path = self.tree.resolve_skill(str(args[0]), relative_to=self._current_flow_path)
+            sub_path = self.tree.resolve_flow(str(args[0]), relative_to=self._current_flow_path)
             if not sub_path:
                 raise FlowRuntimeError(f"Sub-flow not found: '{args[0]}'")
             assert self._report is not None
@@ -442,6 +567,9 @@ class FlowRunner:
                 state_dir=self.state_dir,
                 run_id=f"{self.run_id}_sub{self._subflow_counter}_{sub_path.stem}",
                 resume=self.resume,
+                allow_stale_resume=self.allow_stale_resume,
+                parallel_policy=self.parallel_policy,
+                workspace_root=self.workspace_root,
                 gate_handler=self.gate_handler,
                 verbose=self.verbose,
             )
@@ -456,6 +584,7 @@ class FlowRunner:
             self._report.cache_write_tokens += sub_report.cache_write_tokens
             if sub_report.agent_calls > 0:
                 self._record_usage_source(sub_report.usage_source)
+            self._advance_digest("run_flow", str(sub_path), sub_report.return_value)
             return sub_report.return_value
 
         # Pure helper functions (0 tokens)
@@ -541,8 +670,9 @@ class FlowRunner:
 
         rule_paths = list(self.tree.get_inherited_rules(resolved))
         for extra in self.extra_rules:
-            if extra.resolve() not in [p.resolve() for p in rule_paths]:
-                rule_paths.append(extra)
+            resolved_extra = ensure_within_roots(extra, self.tree.allowed_roots, label="extra rule")
+            if resolved_extra not in [p.resolve() for p in rule_paths]:
+                rule_paths.append(resolved_extra)
 
         rules = [(p, p.read_text(encoding="utf-8")) for p in rule_paths if p.is_file()]
 
@@ -552,6 +682,19 @@ class FlowRunner:
         step_model = payload_inputs.pop("model", None)
         step_tier = payload_inputs.pop("tier", None)
         step_effort = payload_inputs.pop("effort", None)
+        step_cwd_raw = payload_inputs.pop("cwd", None)
+
+        step_cwd: Optional[Path] = None
+        if step_cwd_raw is not None:
+            raw_path = Path(str(step_cwd_raw))
+            cand_cwd = raw_path if raw_path.is_absolute() else (self.workspace_root / raw_path)
+            step_cwd = ensure_within_roots(
+                cand_cwd,
+                (self.workspace_root, *self.tree.allowed_roots),
+                label="step cwd",
+            )
+            if not step_cwd.is_dir():
+                raise FlowRuntimeError(f"Step cwd does not exist or is not a directory: '{step_cwd}'")
 
         serializable_inputs = {
             k: (v.text if isinstance(v, AgentResult) else v) for k, v in payload_inputs.items()
@@ -568,7 +711,47 @@ class FlowRunner:
             model=str(step_model) if step_model else None,
             tier=str(step_tier) if step_tier else None,
             effort=str(step_effort) if step_effort else None,
+            cwd=step_cwd,
         )
+
+    def _step_fingerprint_for_request(
+        self, req: AgentRequest, active_adapter: BaseAdapter, base_digest: str
+    ) -> str:
+        payload = {
+            "kind": req.kind,
+            "skill_ref": req.skill_ref,
+            "skill_path": req.skill_path.resolve().as_posix(),
+            "skill_sha256": _sha256_text(req.skill_content),
+            "rules": [(p.name, _sha256_text(txt)) for p, txt in req.rules],
+            "inputs": _digest_value(req.inputs),
+            "criteria": req.criteria,
+            "adapter": active_adapter.name,
+            "model": resolve_model(active_adapter.name, model=req.model, tier=req.tier),
+            "effort": req.effort,
+            "cwd": str(req.cwd.resolve()) if req.cwd is not None else "",
+            "simulated": self._is_simulated(),
+            "upstream_digest": base_digest,
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        ).hexdigest()[:24]
+
+    def _record_step_result(
+        self, step_key: str, res: AgentResult, fingerprint: str
+    ) -> None:
+        assert self._report is not None
+        self._report.agent_calls += 1
+        self._report.tokens_in += res.tokens_in
+        self._report.tokens_out += res.tokens_out
+        self._report.thinking_tokens += res.thinking_tokens
+        self._report.cache_read_tokens += res.cache_read_tokens
+        self._report.cache_write_tokens += res.cache_write_tokens
+        self._record_usage_source(res.usage_source)
+        entry = res.to_dict()
+        entry["fingerprint"] = fingerprint
+        entry["simulated"] = self._is_simulated()
+        self._checkpoints[step_key] = entry
+        self._save_state()
 
     def _invoke_agent(
         self, kind: str, skill_ref: str, inputs: Dict[str, Any], criteria: Optional[str] = None
@@ -577,33 +760,38 @@ class FlowRunner:
         self._step_counter += 1
         step_key = f"step_{self._step_counter}:{kind}:{skill_ref}"
 
-        if step_key in self._checkpoints:
-            cached_res = AgentResult.from_dict(self._checkpoints[step_key])
-            self._report.cached_replays += 1
-            self._emit(f"[resume:0-tok] Replayed {kind}('{skill_ref}') from checkpoint")
-            return cached_res
-
-        self._check_budget(upcoming_calls=1)
         req = self._prepare_request(kind, skill_ref, inputs, criteria=criteria)
         active_adapter = self._resolve_adapter(req.adapter)
+        fp = self._step_fingerprint_for_request(req, active_adapter, self._execution_digest)
+
+        if step_key in self._checkpoints:
+            saved_entry = self._checkpoints[step_key]
+            saved_sim = bool(saved_entry.get("simulated", self._is_simulated()))
+            if saved_entry.get("fingerprint") == fp and saved_sim == self._is_simulated():
+                cached_res = AgentResult.from_dict(saved_entry)
+                self._report.cached_replays += 1
+                self._emit(f"[resume:0-tok] Replayed {kind}('{skill_ref}') from checkpoint")
+                self._advance_digest(step_key, fp, cached_res.ok, cached_res.text)
+                return cached_res
+            self._emit(
+                f"[resume:invalidated] Checkpoint for {kind}('{skill_ref}') invalidated "
+                "(inputs/skill/rules/context changed); re-executing."
+            )
+            self._checkpoints.pop(step_key, None)
+
+        self._check_budget(upcoming_calls=1)
         route_info = f" tier={req.tier}" if req.tier else (f" model={req.model}" if req.model else "")
         self._emit(f"[{active_adapter.name}{route_info}] {kind}('{skill_ref}') (+{len(req.rules)} inherited rule(s))")
         result = active_adapter.invoke(req)
 
-        self._report.agent_calls += 1
-        self._report.tokens_in += result.tokens_in
-        self._report.tokens_out += result.tokens_out
-        self._report.thinking_tokens += result.thinking_tokens
-        self._report.cache_read_tokens += result.cache_read_tokens
-        self._report.cache_write_tokens += result.cache_write_tokens
-        self._record_usage_source(result.usage_source)
-        self._checkpoints[step_key] = result.to_dict()
-        self._save_state()
+        self._record_step_result(step_key, result, fp)
+        self._advance_digest(step_key, fp, result.ok, result.text)
         return result
 
     def _exec_parallel(self, arg_nodes: List[ast.expr]) -> List[Any]:
-        """Execute multiple call()/check() expressions concurrently with ThreadPoolExecutor."""
+        """Execute multiple call()/check() expressions with partial-success preservation and write guards."""
         assert self._report is not None
+        base_digest = self._execution_digest
         specs = []
         for idx, expr in enumerate(arg_nodes):
             if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name):
@@ -617,59 +805,146 @@ class FlowRunner:
             criteria = kwargs.pop("criteria", None) if fname == "check" else None
             self._step_counter += 1
             step_key = f"step_{self._step_counter}:parallel_{idx}:{fname}:{skill_ref}"
-            specs.append((step_key, fname, skill_ref, kwargs, criteria))
+            req = self._prepare_request(fname, skill_ref, kwargs, criteria=criteria)
+            active_adapter = self._resolve_adapter(req.adapter)
+            fp = self._step_fingerprint_for_request(req, active_adapter, base_digest)
+            specs.append((idx, step_key, fname, skill_ref, req, active_adapter, fp))
 
         results: List[Optional[AgentResult]] = [None] * len(specs)
         to_run = []
-        for idx, (step_key, fname, skill_ref, kwargs, criteria) in enumerate(specs):
+        for idx, step_key, fname, skill_ref, req, active_adapter, fp in specs:
             if step_key in self._checkpoints:
-                results[idx] = AgentResult.from_dict(self._checkpoints[step_key])
-                self._report.cached_replays += 1
-                self._emit(f"[resume:0-tok] Replayed parallel {fname}('{skill_ref}') from checkpoint")
-            else:
-                req = self._prepare_request(fname, skill_ref, kwargs, criteria=criteria)
-                to_run.append((idx, step_key, fname, skill_ref, req))
+                saved_entry = self._checkpoints[step_key]
+                saved_sim = bool(saved_entry.get("simulated", self._is_simulated()))
+                if saved_entry.get("fingerprint") == fp and saved_sim == self._is_simulated():
+                    results[idx] = AgentResult.from_dict(saved_entry)
+                    self._report.cached_replays += 1
+                    self._emit(f"[resume:0-tok] Replayed parallel {fname}('{skill_ref}') from checkpoint")
+                    continue
+                self._emit(
+                    f"[resume:invalidated] Checkpoint for parallel {fname}('{skill_ref}') invalidated; re-executing."
+                )
+                self._checkpoints.pop(step_key, None)
+            to_run.append((idx, step_key, fname, skill_ref, req, active_adapter, fp))
 
         if to_run:
             self._check_budget(upcoming_calls=len(to_run))
-            self._emit(f"[parallel] Running {len(to_run)} agent call(s) concurrently...")
-            with ThreadPoolExecutor(max_workers=len(to_run)) as pool:
-                futures = {
-                    pool.submit(self._resolve_adapter(req.adapter).invoke, req): (idx, step_key)
-                    for idx, step_key, _, _, req in to_run
-                }
-                for fut, (idx, step_key) in futures.items():
-                    res = fut.result()
-                    results[idx] = res
-                    self._report.agent_calls += 1
-                    self._report.tokens_in += res.tokens_in
-                    self._report.tokens_out += res.tokens_out
-                    self._report.thinking_tokens += res.thinking_tokens
-                    self._report.cache_read_tokens += res.cache_read_tokens
-                    self._report.cache_write_tokens += res.cache_write_tokens
-                    self._record_usage_source(res.usage_source)
-                    self._checkpoints[step_key] = res.to_dict()
-            self._save_state()
+            live_call_cwds: Dict[Path, int] = {}
+            if not self._is_simulated():
+                for _, _, fname, _, req, _, _ in to_run:
+                    if fname == "call":
+                        eff_cwd = (req.cwd or self.workspace_root).resolve()
+                        live_call_cwds[eff_cwd] = live_call_cwds.get(eff_cwd, 0) + 1
+            shared_cwds = [p for p, count in live_call_cwds.items() if count > 1]
 
+            failures: List[tuple[int, str, str, Exception]] = []
+            succeeded_count = 0
+
+            if shared_cwds and self.parallel_policy == "fail":
+                raise FlowRuntimeError(
+                    f"Refusing concurrent live call() steps sharing working directory '{shared_cwds[0]}'. "
+                    "Pass distinct cwd=... per call, --parallel-policy serialize, or --allow-concurrent-writes."
+                )
+
+            if shared_cwds and self.parallel_policy == "serialize":
+                self._emit(
+                    f"[parallel:safe] {len(to_run)} live call() step(s) share cwd '{shared_cwds[0]}'; "
+                    "running sequentially to prevent concurrent file overwrites "
+                    "(pass distinct cwd=... per call or --allow-concurrent-writes to run concurrently)."
+                )
+                for idx, step_key, _fname, skill_ref, req, active_adapter, fp in to_run:
+                    try:
+                        res = active_adapter.invoke(req)
+                    except Exception as exc:
+                        failures.append((idx, step_key, skill_ref, exc))
+                        break
+                    results[idx] = res
+                    succeeded_count += 1
+                    self._record_step_result(step_key, res, fp)
+            else:
+                self._emit(f"[parallel] Running {len(to_run)} agent call(s) concurrently...")
+                with ThreadPoolExecutor(max_workers=len(to_run)) as pool:
+                    futures = {
+                        pool.submit(active_adapter.invoke, req): (idx, step_key, skill_ref, fp)
+                        for idx, step_key, _, skill_ref, req, active_adapter, fp in to_run
+                    }
+                    for fut in as_completed(futures):
+                        idx, step_key, skill_ref, fp = futures[fut]
+                        try:
+                            res = fut.result()
+                        except Exception as exc:
+                            failures.append((idx, step_key, skill_ref, exc))
+                            continue
+                        results[idx] = res
+                        succeeded_count += 1
+                        self._record_step_result(step_key, res, fp)
+
+            if failures:
+                failures.sort(key=lambda item: item[0])
+                _idx, _skey, _sref, first_exc = failures[0]
+                if isinstance(first_exc, AdapterExecutionError):
+                    raise AdapterExecutionError(
+                        f"{first_exc} ({succeeded_count} sibling parallel step(s) succeeded and were checkpointed for --resume)",
+                        returncode=first_exc.returncode,
+                        stderr=first_exc.stderr,
+                    ) from first_exc
+                raise first_exc
+
+        for idx, step_key, _fname, _skill_ref, _req, _adapter, fp in specs:
+            res = results[idx]
+            assert res is not None
+            self._advance_digest(step_key, fp, res.ok, res.text)
+        self._save_state()
         return results
 
     def _exec_gate(self, prompt: str) -> bool:
         self._step_counter += 1
         step_key = f"step_{self._step_counter}:gate"
+        fp = hashlib.sha256(
+            json.dumps(
+                ["gate", prompt, self._flow_sha256, self._is_simulated(), self._execution_digest],
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+
+        if self._is_dry_run():
+            self._emit(f"[dry-run:gate] Simulated approval: {prompt} (no checkpoint written)")
+            self._advance_digest(step_key, fp, True)
+            return True
+
         if step_key in self._checkpoints:
-            approved = bool(self._checkpoints[step_key].get("ok", True))
-            self._emit(f"[resume:0-tok] Replayed gate -> {'approved' if approved else 'rejected'}")
-            return approved
+            saved_entry = self._checkpoints[step_key]
+            saved_sim = bool(saved_entry.get("simulated", self._is_simulated()))
+            if saved_entry.get("fingerprint") == fp and saved_sim == self._is_simulated():
+                approved = bool(saved_entry.get("ok", False))
+                self._emit(f"[resume:0-tok] Replayed gate -> {'approved' if approved else 'rejected'}")
+                self._advance_digest(step_key, fp, approved)
+                return approved
+            self._emit(
+                "[resume:invalidated] Prior gate approval invalidated (prompt or upstream state changed); "
+                "re-requesting approval."
+            )
+            self._checkpoints.pop(step_key, None)
 
         if self.gate_handler is not None:
             approved = bool(self.gate_handler(prompt))
-        elif self.auto_approve or self.adapter.name in {"dry-run", "mock"}:
+        elif self.auto_approve:
             self._emit(f"[gate:auto-approved] {prompt}")
             approved = True
         else:
-            answer = input(f"\n[ArborFlow Gate] {prompt} [y/N]: ").strip().lower()
-            approved = answer in {"y", "yes", "o", "oui"}
+            try:
+                answer = input(f"\n[ArborFlow Gate] {prompt} [y/N]: ").strip().lower()
+                approved = answer in {"y", "yes", "o", "oui"}
+            except EOFError:
+                self._emit("[gate:rejected] Non-interactive stdin (EOF); rejecting gate.")
+                approved = False
 
-        self._checkpoints[step_key] = {"ok": approved, "text": prompt}
+        self._checkpoints[step_key] = {
+            "ok": approved,
+            "text": prompt,
+            "fingerprint": fp,
+            "simulated": self._is_simulated(),
+        }
+        self._advance_digest(step_key, fp, approved)
         self._save_state()
         return approved

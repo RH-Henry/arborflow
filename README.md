@@ -9,9 +9,9 @@
 
 Native skill loaders (`SKILL.md`, `.claude/skills/`, `.cursor/rules/`) help an agent lazy-load a single file, but they don't give you **deterministic control flow**. ArborFlow pairs a **0-token Python-like `.flow` runtime** (bounded loops, conditionals, `parallel()` fan-out, human `gate()` approvals, crash-proof `--resume` checkpoints, per-step `fast|balanced|pro` model routing) with a **hierarchical skill tree** that compiles domain-adapted `_brief.md` overviews and tiny routers for `AGENTS.md`, `CLAUDE.md`, and Cursor.
 
-- **Deterministic control flow in 0 tokens** — variables, `for`/`while`/`if`, `parallel()`, and `gate()` run locally in Python's sandboxed `ast`; your agent (`claude`, `codex`, `gemini`, or any CLI) only wakes up when a step needs intelligence
+- **Deterministic control flow in 0 tokens** — variables, `for`/`while`/`if`, `parallel()`, and `gate()` run locally in Python's AST-sandboxed DSL *(DSL sandbox, not OS isolation)*; your agent (`claude`, `codex`, `gemini`, or any CLI) only wakes up when a step needs intelligence
 - **Zero dependencies** — pure Python 3.10+ standard library, one source of truth synced to `AGENTS.md`, `CLAUDE.md`, and Cursor
-- **Battle-tested across 174 fresh runs & 3 models (95% CIs)** — see all model reports in [`benchmarks/`](benchmarks/)
+- **Battle-tested across 174 fresh runs & 3 models (95% CIs)** — see commit-tagged reports in [`benchmarks/`](benchmarks/)
 
 ![How ArborFlow Works](docs/assets/how_it_works.svg)
 
@@ -148,13 +148,14 @@ python3 scripts/arborflow.py run examples/blender-pipeline/skills/3d/blender/ass
 
 > Full per-model reports, raw CI95 charts, and the zero-cheat protocol live in **[`benchmarks/`](benchmarks/)** ([`gpt-6-luna` CI95](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md) · [`terra` CI95](benchmarks/terra/v3.1-48-runs-ci95.md) · [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md) · [`PROTOCOL.md`](benchmarks/PROTOCOL.md)). PRs for new models and native lazy-skill baselines are welcome!
 
-We benchmarked **ArborFlow (`4964a75`)** against a **Flat `AGENTS.md`** containing the exact same 35 skills + 8 rules verbatim across **3 models** (`n` up to **78 repeated runs per model**, strict A→B / B→A alternation, **zero hints** in user prompts):
+We benchmarked **ArborFlow** against a **Flat `AGENTS.md`** containing the exact same 35 skills + 8 rules verbatim across **3 models** (`n` up to **78 repeated runs per model**, strict A→B / B→A alternation, **zero hints** in user prompts). **Each row records the exact commit benchmarked** (the latest security/reliability hardening release expands the unit test suite to **36 tests** without retroactively claiming re-run live LLM benchmarks):
 
-| Model & Series | Runs | Uncached Input Saved *(med. / mean)* | Gross Input Saved *(med.)* | Wall-Clock Speed *(A vs B)* | Quality Highlights *(measured)* |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **[GPT-6 Luna](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md)** *(Codex CLI `0.180`, API CI95)* | **78** *(+18 ref)* | **-26.9%** / **-33.4%** *(disjoint 95% CI)* | **-20.1%** *(ref: -44.8%)* | **A faster 24/39** *(S1 -8.9%, S3 -11.2%; ref 9/9 -20.9%)* | S1 `15/15` tie · S2 `10/12` vs `11/12` *(pytest `12/12` vs `11/12`)* · S3 B ahead `6–0` (6 ties) |
-| **[Terra](benchmarks/terra/v3.1-48-runs-ci95.md)** *(Codex CLI `0.180`, API CI95)* | **48** | **-33.6%** / **-37.7%** *(disjoint 95% CI)* | **-32.7%** *(reasoning -26.1%)* | **-7.7% overall** *(A faster **17/24**, S2 **-36.6%**)* | S1 `9/9` tie · S2 `7/9` vs `8/9` · **S3 A wins `4–0`** (2 ties, `6/8` vs `5/8`) |
-| **[Helium Medium](benchmarks/helium-medium/v3-35-skills.md)** *(Ubuntu VM, `7a0a015`)* | **24** | **-53.5% to -68.3%** context *(est.)* | **-89.2%** startup | **S1 -13%**, **S3 -14%** | S1–S3 parity (`5/5`, `4/4`, `8/8`) · **S4 double-blind 2–1 (A)** |
+| Model & Series | Commit *(unit tests)* | Runs | Uncached Input Saved *(med. / mean)* | Gross Input Saved *(med.)* | Wall-Clock Speed *(A vs B)* | Quality Highlights *(measured)* |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **[GPT-6 Luna](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md)** *(Codex CLI `0.180`, API CI95)* | `4964a75` *(29)* | **78** *(+18 ref)* | **-26.9%** / **-33.4%** *(disjoint 95% CI)* | **-20.1%** *(ref: -44.8%)* | **A faster 24/39** *(S1 -8.9%, S3 -11.2%; ref 9/9 -20.9%)* | S1 `15/15` tie · S2 `10/12` vs `11/12` *(pytest `12/12` vs `11/12`)* · S3 B ahead `6–0` (6 ties) |
+| **[Terra](benchmarks/terra/v3.1-48-runs-ci95.md)** *(Codex CLI `0.180`, API CI95)* | `4964a75` *(29)* | **48** | **-33.6%** / **-37.7%** *(disjoint 95% CI)* | **-32.7%** *(reasoning -26.1%)* | **-7.7% overall** *(A faster **17/24**, S2 **-36.6%**)* | S1 `9/9` tie · S2 `7/9` vs `8/9` · **S3 A wins `4–0`** (2 ties, `6/8` vs `5/8`) |
+| **[GPT-6 Luna S4](benchmarks/gpt-6-luna/v3-35-skills.md)** *(Codex CLI `0.178`, initial + 3D)* | `1451a6d` *(29)* | **24** | **-26.8%** *(S4 -51.2%)* | **-30.0%** *(S4 -50.8%)* | S4 **-38% faster** *(S1–S3 fixed in `4964a75`)* | S2 median `4/4` vs `3/4` · S4 double-blind `1W–1L–1T` |
+| **[Helium Medium](benchmarks/helium-medium/v3-35-skills.md)** *(Ubuntu VM)* | `7a0a015` *(29)* | **24** | **-53.5% to -68.3%** context *(est.)* | **-89.2%** startup | **S1 -13%**, **S3 -14%** | S1–S3 parity (`5/5`, `4/4`, `8/8`) · **S4 double-blind 2–1 (A)** |
 
 > **Real-world Codex CLI discovery:** Flat `AGENTS.md` (58–63 KB for 35 skills) **exceeded Codex CLI's default 32,768-byte instruction limit and got silently truncated** until manually raised to `100,000` bytes. ArborFlow's compiled router is **~6.8 KB** — 5× under the default limit out of the box.
 
@@ -207,8 +208,19 @@ python3 scripts/arborflow.py stats --root examples/studio-workspace/skills
 | Parallel steps & human approval gates | Prose only | No | **`parallel()` & `gate()`** |
 | Resume after crash / quota limit without paying twice | No | No | **`--resume <run_id>`** |
 | Per-step model & tier routing (`fast` / `balanced` / `pro`) | No | No | **Built-in** |
-| CI linter (broken links, cycles, unbounded loops) | No | No | **`arborflow check`** |
+| CI linter (broken links, cycles, escaping symlinks, loops) | No | No | **`arborflow check`** |
 | Sync `AGENTS.md`, `CLAUDE.md`, and Cursor from one tree | Manual | Manual | **`arborflow sync`** |
+
+---
+
+## Security & Reliability Model
+
+- **AST Sandbox ≠ OS Isolation**: `.flow` AST validation prevents arbitrary Python execution inside the runner (`import`, `eval`, `exec`, dunder attributes, and arbitrary methods are blocked). It does **not** isolate downstream agent CLIs or opt-in `shell()` commands from your OS, filesystem, or network — use containers, VMs, or CLI sandboxes for OS-level isolation.
+- **Path confinement & separate resolution**: skills (`call`/`check`), rules (`use`), and sub-workflows (`run_flow`) are resolved by three separate type-strict resolvers confined to `skills/` (or explicit `--allow-root` directories). External paths, `..` traversal, and symlinks resolving outside allowed roots are rejected by default (`PathSecurityError` / linter error `AF104`), and `sync` refuses symlinked output targets escaping the project root.
+- **Non-destructive installs**: `arborflow add` stages installations, rejects escaping/broken symlinks and git option-like URLs, and **refuses to overwrite an existing skill directory** unless `--force` is passed (which swaps atomically via a backup with rollback on error).
+- **Fail-closed AI validation**: `check()` parses verdicts fail-closed — only an explicit leading `PASS` returns `True`. Empty, ambiguous, or malformed outputs evaluate to `FAIL` (`verdict_status="unparsed_fail_closed"`). Non-interactive `gate()` prompts on EOF also fail closed.
+- **Atomic checkpoints, invalidation & sim-vs-real isolation**: checkpoints are written atomically (`mkstemp` + `fsync` + `os.replace`) and store SHA-256 fingerprints over skill content, inherited rules, inputs, model/adapter, and upstream outputs. Changing any input, skill, rule, or upstream result **invalidates both cached step results and prior human `gate()` approvals**. `--resume` rejects modified `.flow` files unless `--allow-stale-resume` is passed, and refuses to mix `simulated` (`mock`/`dry-run`) and live checkpoints. `dry-run` executes no `shell()` commands and writes no checkpoints; `shell()` results are checkpointed on live/mock runs to avoid duplicate replays (external side effects still follow *at-least-once* crash semantics).
+- **Parallel safety**: if one branch in `parallel()` fails, all sibling branches that succeed are still checkpointed for `--resume`. Live `call()` steps sharing the same working directory are **serialized by default** (`--parallel-policy serialize`) to prevent concurrent file overwrites; pass distinct `cwd=...` directories per call, `--parallel-policy fail`, or `--allow-concurrent-writes`.
 
 ---
 
@@ -216,14 +228,18 @@ python3 scripts/arborflow.py stats --root examples/studio-workspace/skills
 
 ```bash
 arborflow init --root skills                                    # Scaffold a project skill tree (or --global)
-arborflow add <url-or-path> --into 3d/blender                   # Add a skill into a branch, lint & auto-sync
-arborflow check --root skills                                   # Static linter (CI-ready, exit 1 on errors)
+arborflow add <url-or-path> --into 3d/blender                   # Install safely (refuses overwrite without --force)
+arborflow add <url-or-path> --into 3d/blender --force           # Replace an existing skill via staged backup
+arborflow check --root skills [--allow-root /shared/skills]     # Static linter (CI-ready; AF104 flags external symlinks)
 arborflow stats --root skills                                   # Measure flat vs tree token savings
-arborflow sync --root skills --targets agents,claude,cursor     # Compile _brief.md + sync router files
+arborflow sync --root skills --targets agents,claude,cursor     # Compile _brief.md + sync router files atomically
 arborflow graph --root skills                                   # ASCII tree with per-skill token counts
 arborflow graph --flow path/to/asset.flow                       # Auto-generated Mermaid flowchart
-arborflow run path/to/asset.flow --adapter dry-run              # Preview prompts & token costs (0 calls)
+arborflow run path/to/asset.flow --adapter dry-run              # Pure simulation (no CLIs, no shell(), no checkpoint)
 arborflow run path/to/asset.flow --adapter claude --json-usage --max-calls 20 --max-tokens 80000
+arborflow run path/to/asset.flow --adapter claude --resume <id> [--allow-stale-resume]
+arborflow run path/to/asset.flow --adapter claude --parallel-policy serialize|fail|allow
+arborflow run path/to/asset.flow --adapter claude --allow-concurrent-writes
 arborflow run path/to/asset.flow --adapter claude --continuous  # Explicitly allow unbounded continuous loops
 arborflow run path/to/asset.flow --adapter codex --json-usage
 arborflow run path/to/asset.flow --adapter gemini
@@ -234,13 +250,13 @@ arborflow run path/to/asset.flow --adapter custom --cmd "my-cli {prompt}"
 
 ## `.flow` Language Quick Reference
 
-`.flow` is a **sandboxed subset of Python** (no `import`, no `eval`/`exec`, no `_dunder` access; default anti-burn caps: `max_calls=25`, `max_loop_iters=50`, plus opt-in `--max-tokens N`; pass `--continuous` for explicit continuous-improvement loops).
+`.flow` is an **AST-sandboxed subset of Python** (DSL sandbox, not OS isolation; no `import`, no `eval`/`exec`, no `_dunder` access; default anti-burn caps: `max_calls=25`, `max_loop_iters=50`, plus opt-in `--max-tokens N`; pass `--continuous` for explicit continuous-improvement loops).
 
 - **0-token control flow**: untyped variables, `f"..."`, lists, dicts, math, `if`/`elif`/`else`, `for`, `while`, `break`, `continue`, `return`, `input("key", default)`, `use("rule.md")`, `gate("Approve?")`, `log("...")`, `run_flow("sub.flow")`, `shell("cmd")` *(opt-in via `--allow-shell`)*.
 - **Agent calls with per-step model routing**:
-  - `res = call("domain/skill", tier="pro", effort="high", **inputs)` → returns `Result` (`.ok`, `.text`, `.data`)
-  - `verdict = check("domain/skill", criteria="...", tier="fast", **inputs)` → returns `Result` with `.ok` (`PASS`/`FAIL`)
-  - `a, b = parallel(call(..., adapter="claude", model="opus"), call(..., adapter="gemini", model="gemini-2.5-flash"))` → runs concurrently
+  - `res = call("domain/skill", tier="pro", effort="high", cwd="sub/dir", **inputs)` → returns `Result` (`.ok`, `.text`, `.data`)
+  - `verdict = check("domain/skill", criteria="...", tier="fast", **inputs)` → returns `Result` with `.ok` (fail-closed: explicit leading `PASS` only)
+  - `a, b = parallel(call(..., adapter="claude", model="opus"), call(..., adapter="gemini", model="gemini-2.5-flash"))` → runs concurrently when safe (checks/distinct `cwd=`/simulated) or serializes shared live `cwd` by default
   - Portable `tier` mapping: `fast` (`haiku` / `gpt-5-mini` / `gemini-2.5-flash-lite`), `balanced` (`sonnet` / `gpt-5-codex` / `gemini-2.5-flash`), `pro` (`opus` / `gpt-5.2-codex` / `gemini-2.5-pro`).
 - **Built-in pure helpers**: `range`, `len`, `str`, `int`, `float`, `bool`, `min`, `max`, `abs`, `round`, `lower`, `upper`, `strip`, `contains`, `join`, `split`, `get`.
 
