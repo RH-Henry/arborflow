@@ -7,9 +7,10 @@
 
 **Deterministic, 0-token agent orchestration — stop paying an LLM to run `for` loops.**
 
-Native skill loaders (`SKILL.md`, `.claude/skills/`, `.cursor/rules/`) help an agent lazy-load a single file, but they don't give you **deterministic control flow**. ArborFlow pairs a **0-token Python-like `.flow` runtime** (bounded loops, conditionals, `parallel()` fan-out, human `gate()` approvals, crash-proof `--resume` checkpoints, per-step `fast|balanced|pro` model routing) with a **hierarchical skill tree** that compiles domain-adapted `_brief.md` overviews and tiny routers for `AGENTS.md`, `CLAUDE.md`, and Cursor.
+Native skill loaders (`SKILL.md`, `.claude/skills/`, `.codex/skills/`, `.cursor/rules/`) already lazy-load leaf skills, so ArborFlow is designed to **complement them without double-indexing**. Run `--router-mode hybrid` to leave leaf `SKILL.md` discovery to your host tool while keeping ArborFlow's **inherited `_always.md` rules**, **domain-adapted `_brief.md` overviews**, and **0-token Python-like `.flow` runtime** (bounded loops, conditionals, `parallel()` fan-out, human `gate()` approvals, crash-proof `--resume` checkpoints, per-step `fast|balanced|pro` model routing).
 
 - **Deterministic control flow in 0 tokens** — variables, `for`/`while`/`if`, `parallel()`, and `gate()` run locally in Python's AST-sandboxed DSL *(DSL sandbox, not OS isolation)*; your agent (`claude`, `codex`, `gemini`, or any CLI) only wakes up when a step needs intelligence
+- **Zero double-indexing with native loaders** — `--router-mode full|branches|hybrid` plus `--router-budget N` adaptive compaction (always preserving `always-on/` rules)
 - **Zero dependencies** — pure Python 3.10+ standard library, one source of truth synced to `AGENTS.md`, `CLAUDE.md`, and Cursor
 - **Battle-tested across 174 fresh runs & 3 models (95% CIs)** — see commit-tagged reports in [`benchmarks/`](benchmarks/)
 
@@ -148,7 +149,7 @@ python3 scripts/arborflow.py run examples/blender-pipeline/skills/3d/blender/ass
 
 > Full per-model reports, raw CI95 charts, and the zero-cheat protocol live in **[`benchmarks/`](benchmarks/)** ([`gpt-6-luna` CI95](benchmarks/gpt-6-luna/v3.1-78-runs-ci95.md) · [`terra` CI95](benchmarks/terra/v3.1-48-runs-ci95.md) · [`helium-medium`](benchmarks/helium-medium/v3-35-skills.md) · [`PROTOCOL.md`](benchmarks/PROTOCOL.md)). PRs for new models and native lazy-skill baselines are welcome!
 
-We benchmarked **ArborFlow** against a **Flat `AGENTS.md`** containing the exact same 35 skills + 8 rules verbatim across **3 models** (`n` up to **78 repeated runs per model**, strict A→B / B→A alternation, **zero hints** in user prompts). **Each row records the exact commit benchmarked** (the latest security/reliability hardening release expands the unit test suite to **36 tests** without retroactively claiming re-run live LLM benchmarks):
+We benchmarked **ArborFlow** against a **Flat `AGENTS.md`** containing the exact same 35 skills + 8 rules verbatim across **3 models** (`n` up to **78 repeated runs per model**, strict A→B / B→A alternation, **zero hints** in user prompts). **Each row records the exact commit benchmarked** (subsequent releases expand the unit test suite to **36 tests** in `5e1b5c6` and **40 tests** in the hybrid-router release without retroactively claiming re-run live LLM benchmarks):
 
 | Model & Series | Commit *(unit tests)* | Runs | Uncached Input Saved *(med. / mean)* | Gross Input Saved *(med.)* | Wall-Clock Speed *(A vs B)* | Quality Highlights *(measured)* |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -190,26 +191,28 @@ python3 scripts/arborflow.py stats --root examples/blender-pipeline/skills
 python3 scripts/arborflow.py stats --root examples/studio-workspace/skills
 ```
 
-| Example | Contents | Flat `AGENTS.md` | ArborFlow router | Saved |
+| Example | Contents | Flat `AGENTS.md` | Router (`full` / `hybrid`) | Saved (`full` / `hybrid`) |
 | :--- | :--- | ---: | ---: | ---: |
-| [`examples/blender-pipeline`](examples/blender-pipeline) | 5 skills, 1 `.flow`, 2 rules | ~1,197 tokens | **~336 tokens** | **-71.9%** |
-| [`examples/studio-workspace`](examples/studio-workspace) | 13 skills (3D, Backend, Frontend, DevOps), 2 `.flow`, 3 rules | ~3,105 tokens | **~609 tokens** | **-80.4%** |
+| [`examples/blender-pipeline`](examples/blender-pipeline) | 5 skills, 1 `.flow`, 2 rules | ~1,197 tokens | ~417 / **~320 tokens** | -65.2% / **-73.3%** |
+| [`examples/studio-workspace`](examples/studio-workspace) | 13 skills (3D, Backend, Frontend, DevOps), 2 `.flow`, 3 rules | ~3,105 tokens | ~734 / **~416 tokens** | -76.4% / **-86.6%** |
 
 ---
 
 ## Comparison
 
-| Capability | Flat `AGENTS.md` | Native lazy `skills/*` | **ArborFlow** |
+| Capability | Flat `AGENTS.md` | Native lazy `skills/*` | **ArborFlow (`full` / `hybrid`)** |
 | :--- | :---: | :---: | :---: |
-| Startup context stays tiny at 35–50+ skills | No | Yes | **Yes (branch router)** |
+| Startup context stays tiny at 35–50+ skills | No | Yes | **Yes (`hybrid` omits leaf double-index)** |
 | Permanent rules never forgotten (`always-on/` + `_always.md`) | Manual | Partial | **Inlined + inherited** |
-| Holistic branch context in 1 read (`_brief.md`) | No | No | **Auto-compiled by domain** |
+| Holistic branch context in 1 read (`_brief.md`) | No | No | **Auto-compiled (normative rules + `must:`)** |
 | Deterministic control flow (`for`, `while`, `if`, vars) in 0 tokens | No | No | **Yes (`.flow` runtime)** |
 | Parallel steps & human approval gates | Prose only | No | **`parallel()` & `gate()`** |
 | Resume after crash / quota limit without paying twice | No | No | **`--resume <run_id>`** |
 | Per-step model & tier routing (`fast` / `balanced` / `pro`) | No | No | **Built-in** |
 | CI linter (broken links, cycles, escaping symlinks, loops) | No | No | **`arborflow check`** |
 | Sync `AGENTS.md`, `CLAUDE.md`, and Cursor from one tree | Manual | Manual | **`arborflow sync`** |
+
+> **Using Codex (≥ 0.176), Claude Code, or Cursor native skills?** Pass `--router-mode hybrid` to `arborflow sync` (or `add`) so ArborFlow keeps `always-on/` rules, domain `_brief.md` overviews, and `.flow` entrypoints while delegating individual `SKILL.md` listing to your host tool's native catalog (zero double-indexing). Pass `--router-budget <tokens>` for progressive compaction that never drops `always-on/` rules.
 
 ---
 
@@ -231,8 +234,10 @@ arborflow init --root skills                                    # Scaffold a pro
 arborflow add <url-or-path> --into 3d/blender                   # Install safely (refuses overwrite without --force)
 arborflow add <url-or-path> --into 3d/blender --force           # Replace an existing skill via staged backup
 arborflow check --root skills [--allow-root /shared/skills]     # Static linter (CI-ready; AF104 flags external symlinks)
-arborflow stats --root skills                                   # Measure flat vs tree token savings
+arborflow stats --root skills [--router-mode full|branches|hybrid] [--router-budget 500]
 arborflow sync --root skills --targets agents,claude,cursor     # Compile _brief.md + sync router files atomically
+arborflow sync --root skills --router-mode hybrid               # Native-loader mode: no leaf SKILL.md double-index
+arborflow sync --root skills --router-budget 450                # Progressive compaction (preserves always-on rules)
 arborflow graph --root skills                                   # ASCII tree with per-skill token counts
 arborflow graph --flow path/to/asset.flow                       # Auto-generated Mermaid flowchart
 arborflow run path/to/asset.flow --adapter dry-run              # Pure simulation (no CLIs, no shell(), no checkpoint)

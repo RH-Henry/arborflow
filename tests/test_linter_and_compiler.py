@@ -1,13 +1,17 @@
 """Tests for static linter, tree scanner, multi-agent compiler, and graph renderer."""
 
+import contextlib
+import io
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from arborflow.compiler import compute_token_report, sync_targets
+from arborflow.cli import main as cli_main
+from arborflow.compiler import build_router_markdown, compute_token_report, sync_targets
 from arborflow.graph import render_ascii_tree, render_flow_mermaid
 from arborflow.linter import lint_tree
-from arborflow.tree import scan_skill_tree
+from arborflow.tree import estimate_tokens, scan_skill_tree
 
 
 EXAMPLE_SKILLS = Path(__file__).resolve().parent.parent / "examples" / "blender-pipeline" / "skills"
@@ -112,6 +116,166 @@ class TestLinterAndCompiler(unittest.TestCase):
         self.assertIn("flowchart TD", mermaid_out)
         self.assertIn("parallel fork", mermaid_out)
         self.assertIn("Gate:", mermaid_out)
+
+    def test_hybrid_and_branches_router_modes_eliminate_double_index(self):
+        studio_skills = Path(__file__).resolve().parent.parent / "examples" / "studio-workspace" / "skills"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            skills_copy = project / "skills"
+            shutil.copytree(studio_skills, skills_copy)
+            # Add a standalone single-skill branch (not compiled into a _brief.md)
+            solo = skills_copy / "misc" / "solo"
+            solo.mkdir(parents=True)
+            (solo / "SKILL.md").write_text(
+                "---\nname: solo\ndescription: Standalone helper skill outside multi-skill branches\n---\n\n# Solo\n",
+                encoding="utf-8",
+            )
+            tree = scan_skill_tree(skills_copy)
+
+            full_md = build_router_markdown(tree, project, router_mode="full")
+            branches_md = build_router_markdown(tree, project, router_mode="branches")
+            hybrid_md = build_router_markdown(tree, project, router_mode="hybrid")
+
+            # Full lists leaf skills under briefed branches
+            self.assertIn("### Skill Branches", full_md)
+            self.assertIn("`3d/blender/1.modeling`", full_md)
+            self.assertIn("`misc/solo`", full_md)
+
+            # Branches omits briefed leaf skills, keeps standalone skill and branch briefs with counts
+            self.assertNotIn("### Skill Branches", branches_md)
+            self.assertIn("### Standalone Skills", branches_md)
+            self.assertIn("`misc/solo`", branches_md)
+            self.assertNotIn("`3d/blender/1.modeling`", branches_md)
+            self.assertIn("skills/3d/blender/_brief.md", branches_md)
+            self.assertIn("5 skills)", branches_md)
+
+            # Hybrid omits leaf skill listing completely (delegated to native catalog)
+            self.assertNotIn("### Skill Branches", hybrid_md)
+            self.assertNotIn("### Standalone Skills", hybrid_md)
+            self.assertNotIn("`3d/blender/1.modeling`", hybrid_md)
+            self.assertNotIn("`misc/solo`", hybrid_md)
+            self.assertIn("**Hybrid mode:**", hybrid_md)
+            self.assertIn("skills/3d/blender/_brief.md", hybrid_md)
+            self.assertIn("asset.flow", hybrid_md)
+            self.assertLess(estimate_tokens(hybrid_md), estimate_tokens(full_md))
+
+            with self.assertRaises(ValueError):
+                build_router_markdown(tree, project, router_mode="invalid")
+
+    def test_adaptive_router_budget_compacts_gracefully(self):
+        studio_skills = Path(__file__).resolve().parent.parent / "examples" / "studio-workspace" / "skills"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            skills_copy = project / "skills"
+            shutil.copytree(studio_skills, skills_copy)
+            always_dir = skills_copy / "always-on"
+            always_dir.mkdir(exist_ok=True)
+            (always_dir / "sentinel.md").write_text(
+                "# Sentinel Rule\n\n- ALWAYS_KEEP_THIS_GLOBAL_RULE.\n",
+                encoding="utf-8",
+            )
+            tree = scan_skill_tree(skills_copy)
+
+            full_md = build_router_markdown(tree, project, router_mode="full")
+            # Build expected ids-only size to pick exact target budgets deterministically
+            full_tok = estimate_tokens(full_md)
+            # First step: slightly under full forces ids_only compaction
+            tight_ids = build_router_markdown(tree, project, router_mode="full", router_budget=full_tok - 10)
+            self.assertIn("mode=full->ids_only", tight_ids)
+            self.assertIn("`3d/blender/1.modeling`", tight_ids)
+            self.assertIn("ALWAYS_KEEP_THIS_GLOBAL_RULE", tight_ids)
+
+            # Second step: tighter than ids_only forces branches (or hybrid) compaction
+            ids_tok = estimate_tokens(tight_ids)
+            tight_branch = build_router_markdown(tree, project, router_mode="full", router_budget=ids_tok - 20)
+            self.assertTrue(
+                ("mode=full->branches" in tight_branch) or ("mode=full->hybrid" in tight_branch),
+                f"Expected branch or hybrid compaction, got:\n{tight_branch}",
+            )
+            self.assertNotIn("`3d/blender/1.modeling`", tight_branch)
+            self.assertIn("ALWAYS_KEEP_THIS_GLOBAL_RULE", tight_branch)
+
+            # Extreme budget still never drops always-on rules
+            tiny_md = build_router_markdown(tree, project, router_mode="full", router_budget=10)
+            self.assertIn("always_on_preserved=true", tiny_md)
+            self.assertIn("ALWAYS_KEEP_THIS_GLOBAL_RULE", tiny_md)
+
+    def test_brief_preserves_hand_authored_and_prioritizes_normative_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            branch = project / "skills" / "backend" / "api"
+            (branch / "1.webhooks").mkdir(parents=True)
+            (branch / "2.errors").mkdir(parents=True)
+
+            (branch / "1.webhooks" / "SKILL.md").write_text(
+                "---\n"
+                "name: webhooks\n"
+                "description: Handle inbound billing webhooks safely\n"
+                "must: Validate HMAC-SHA256 signatures\n"
+                "---\n\n"
+                "# Webhooks\n\n"
+                "## Background\n"
+                "- Overview note one\n"
+                "- Overview note two\n"
+                "- Overview note three\n"
+                "- Overview note four\n"
+                "- Overview note five\n\n"
+                "## Security Requirements\n"
+                "- Reject stale timestamps for replay protection.\n"
+                "- Return RFC 7807 problem+json responses on errors.\n",
+                encoding="utf-8",
+            )
+            (branch / "2.errors" / "SKILL.md").write_text(
+                "---\nname: errors\ndescription: Consistent API error mapping\n---\n\n# Errors\n\n- Map failures cleanly.\n",
+                encoding="utf-8",
+            )
+
+            tree = scan_skill_tree(project / "skills")
+            sync_targets(tree, project, targets=("agents",))
+
+            brief_path = branch / "_brief.md"
+            brief = brief_path.read_text(encoding="utf-8")
+            self.assertIn("Pointer map only — not a complete substitute for full skills.", brief)
+            self.assertIn("Validate HMAC-SHA256 signatures", brief)
+            self.assertIn("replay protection", brief)
+            self.assertIn("RFC 7807", brief)
+            self.assertIn("More details/constraints omitted — read `backend/api/1.webhooks/SKILL.md`.", brief)
+
+            # Removing the auto-generated marker preserves manual edits across syncs
+            custom_brief = "# Hand-Authored Brief\n\nDo not overwrite my custom guidance.\n"
+            brief_path.write_text(custom_brief, encoding="utf-8")
+            sync_targets(scan_skill_tree(project / "skills"), project, targets=("agents",))
+            self.assertEqual(brief_path.read_text(encoding="utf-8"), custom_brief)
+
+    def test_cli_sync_and_stats_hybrid_mode(self):
+        studio_skills = Path(__file__).resolve().parent.parent / "examples" / "studio-workspace" / "skills"
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            skills_copy = project / "skills"
+            shutil.copytree(studio_skills, skills_copy)
+
+            buf_full = io.StringIO()
+            with contextlib.redirect_stdout(buf_full):
+                rc = cli_main(["stats", "--root", str(skills_copy), "--project", str(project), "--router-mode", "full"])
+            self.assertEqual(rc, 0)
+            self.assertIn("Router mode       : full", buf_full.getvalue())
+
+            buf_hybrid = io.StringIO()
+            with contextlib.redirect_stdout(buf_hybrid):
+                rc = cli_main([
+                    "sync",
+                    "--root", str(skills_copy),
+                    "--project", str(project),
+                    "--targets", "agents",
+                    "--router-mode", "hybrid",
+                    "--router-budget", "500",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn("Router size:", buf_hybrid.getvalue())
+            self.assertIn("mode=hybrid", buf_hybrid.getvalue())
+            agents_text = (project / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("**Hybrid mode:**", agents_text)
+            self.assertNotIn("`3d/blender/1.modeling`", agents_text)
 
 
 if __name__ == "__main__":

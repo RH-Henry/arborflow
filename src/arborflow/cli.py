@@ -99,11 +99,17 @@ def cmd_stats(args: argparse.Namespace) -> int:
     root = _resolve_skills_root(args)
     project_root = Path(args.project).resolve() if args.project else root.parent
     tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
-    report = compute_token_report(tree, project_root)
+    report = compute_token_report(
+        tree,
+        project_root,
+        router_mode=args.router_mode,
+        router_budget=args.router_budget,
+    )
 
     print("ArborFlow Token Budget Report")
     print("=" * 42)
     print(f"Skills root       : {root}")
+    print(f"Router mode       : {args.router_mode}" + (f" (budget: {args.router_budget:,} tokens)" if args.router_budget else ""))
     print(f"Discovered        : {report.skill_count} skill(s), {report.flow_count} workflow(s), {report.rule_count} rule(s)")
     print(f"Flat context cost : ~{report.flat_tokens:,} tokens (if loaded all at once)")
     print(f"ArborFlow router  : ~{report.router_tokens:,} tokens (compact tree + always-on)")
@@ -116,14 +122,25 @@ def cmd_sync(args: argparse.Namespace) -> int:
     project_root = Path(args.project).resolve() if args.project else root.parent
     tree = scan_skill_tree(root, allowed_roots=_resolve_allowed_roots(args, root))
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
-    written = sync_targets(tree, project_root, targets=targets)
-    report = compute_token_report(tree, project_root)
+    written = sync_targets(
+        tree,
+        project_root,
+        targets=targets,
+        router_mode=args.router_mode,
+        router_budget=args.router_budget,
+    )
+    report = compute_token_report(
+        tree,
+        project_root,
+        router_mode=args.router_mode,
+        router_budget=args.router_budget,
+    )
 
     for path in written:
         print(f"Synced: {path}")
     print(
         f"Router size: ~{report.router_tokens:,} tokens vs ~{report.flat_tokens:,} flat "
-        f"(-{report.saved_percent:.1f}% context saved)"
+        f"(-{report.saved_percent:.1f}% context saved, mode={args.router_mode})"
     )
     return 0
 
@@ -258,6 +275,8 @@ def cmd_add(args: argparse.Namespace) -> int:
         targets=targets,
         do_sync=not args.no_sync,
         force=args.force,
+        router_mode=args.router_mode,
+        router_budget=args.router_budget,
     )
 
     print(f"Installed skill '{res.skill_name}' -> {res.installed_path}")
@@ -269,7 +288,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         print(f"Synced: {path}")
     print(
         f"Router size: ~{res.token_report.router_tokens:,} tokens vs ~{res.token_report.flat_tokens:,} flat "
-        f"(-{res.token_report.saved_percent:.1f}% context saved)"
+        f"(-{res.token_report.saved_percent:.1f}% context saved, mode={args.router_mode})"
     )
     return 1 if errors else 0
 
@@ -295,6 +314,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Install into global ~/.arborflow/skills")
     p_add.add_argument("--project", default=None, help="Project root directory")
     p_add.add_argument("--targets", default="agents,claude,cursor", help="Comma-separated sync targets")
+    p_add.add_argument("--router-mode", choices=["full", "branches", "hybrid"], default="full", help="Router density: full, branches, or hybrid (default: full)")
+    p_add.add_argument("--router-budget", type=int, default=None, help="Optional adaptive token budget for compiled router (always-on rules are preserved)")
     p_add.add_argument("--no-sync", action="store_true", help="Skip automatic router sync")
     p_add.add_argument("--force", action="store_true", help="Replace an existing installed skill directory safely via staged backup")
     p_add.set_defaults(func=cmd_add)
@@ -303,6 +324,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats.add_argument("--root", default="skills", help="Skills root directory")
     p_stats.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Inspect global ~/.arborflow/skills")
     p_stats.add_argument("--project", default=None, help="Project root directory")
+    p_stats.add_argument("--router-mode", choices=["full", "branches", "hybrid"], default="full", help="Router density: full, branches, or hybrid (default: full)")
+    p_stats.add_argument("--router-budget", type=int, default=None, help="Optional adaptive token budget for compiled router (always-on rules are preserved)")
     p_stats.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_stats.set_defaults(func=cmd_stats)
 
@@ -311,6 +334,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("-g", "--global", dest="global_scope", action="store_true", help="Sync global ~/.arborflow/skills")
     p_sync.add_argument("--project", default=None, help="Project root directory")
     p_sync.add_argument("--targets", default="agents,claude,cursor", help="Comma-separated targets: agents,claude,cursor")
+    p_sync.add_argument("--router-mode", choices=["full", "branches", "hybrid"], default="full", help="Router density: full, branches, or hybrid (default: full)")
+    p_sync.add_argument("--router-budget", type=int, default=None, help="Optional adaptive token budget for compiled router (always-on rules are preserved)")
     p_sync.add_argument("--allow-root", action="append", default=None, help="Additional explicitly authorized root directory (repeatable)")
     p_sync.set_defaults(func=cmd_sync)
 

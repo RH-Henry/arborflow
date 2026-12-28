@@ -202,6 +202,8 @@ def add_skill(
     targets: Sequence[str] = ("agents", "claude", "cursor"),
     do_sync: bool = True,
     force: bool = False,
+    router_mode: str = "full",
+    router_budget: Optional[int] = None,
 ) -> AddResult:
     """Install a skill from a local path or GitHub URL into the tree, lint it, and re-sync routers."""
     skills_root = skills_root.resolve()
@@ -264,8 +266,19 @@ def add_skill(
     issues = lint_tree(tree)
     synced: List[Path] = []
     if do_sync and targets:
-        synced = sync_targets(tree, proj, targets=targets)
-    report = compute_token_report(tree, proj)
+        synced = sync_targets(
+            tree,
+            proj,
+            targets=targets,
+            router_mode=router_mode,
+            router_budget=router_budget,
+        )
+    report = compute_token_report(
+        tree,
+        proj,
+        router_mode=router_mode,
+        router_budget=router_budget,
+    )
 
     return AddResult(
         skill_name=skill_name,

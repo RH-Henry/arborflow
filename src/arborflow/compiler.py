@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from arborflow.tree import (
@@ -19,6 +20,25 @@ from arborflow.tree import (
 START_MARKER = "<!-- arborflow:start -->"
 END_MARKER = "<!-- arborflow:end -->"
 BRIEF_FILENAME = "_brief.md"
+AUTO_BRIEF_MARKER = "<!-- arborflow:branch-brief"
+VALID_ROUTER_MODES = ("full", "branches", "hybrid")
+
+NORMATIVE_PATTERN = re.compile(
+    r"\b(must|never|always|required|mandatory|forbidden|reject|fail|rfc\s*\d+|"
+    r"security|auth|idempoten\w*|limit|verify|check|zero|0\s+n-gon|param\w*|hmac|replay)\b",
+    re.IGNORECASE,
+)
+CONSTRAINT_HEADINGS = (
+    "rules",
+    "must",
+    "requirements",
+    "constraints",
+    "security",
+    "checklist",
+    "invariants",
+    "guardrails",
+)
+BULLET_RE = re.compile(r"^(?:[-*]|\d+[.)])\s+(.+)$")
 
 MODE_KEYWORDS: Dict[str, set[str]] = {
     "creative": {
@@ -143,30 +163,101 @@ def detect_branch_modes(tree: SkillTree) -> Dict[str, Tuple[str, List[SkillNode]
     return result
 
 
-def _extract_key_bullets(skill_path: Path, max_bullets: int = 3) -> List[str]:
-    _, body = parse_frontmatter(skill_path.read_text(encoding="utf-8"))
-    bullets: List[str] = []
+def _clip_bullet(text: str, limit: int = 160) -> Tuple[str, bool]:
+    cleaned = text.strip()
+    if len(cleaned) > limit:
+        return cleaned[:limit].rstrip(), True
+    return cleaned, False
+
+
+def _extract_key_bullets(skill_path: Path, max_bullets: int = 4) -> Tuple[List[str], bool]:
+    """Extract explicit `must`/`key_rules` frontmatter items and highest-priority normative bullets."""
+    meta, body = parse_frontmatter(skill_path.read_text(encoding="utf-8"))
+    explicit_bullets: List[str] = []
+    seen: set[str] = set()
+    was_truncated = False
+
+    for key in ("must", "key_rules"):
+        raw = meta.get(key, "").strip()
+        if not raw:
+            continue
+        for part in re.split(r"[|;]", raw):
+            item = part.strip().lstrip("-* ").strip()
+            if not item:
+                continue
+            clipped, did_clip = _clip_bullet(item, 160)
+            if did_clip:
+                was_truncated = True
+            norm = clipped.lower()
+            if norm not in seen:
+                seen.add(norm)
+                explicit_bullets.append(clipped)
+
+    candidates: List[Tuple[int, int, str, bool]] = []
+    in_constraint_section = False
+    idx = 0
     for line in body.splitlines():
         stripped = line.strip()
-        if stripped.startswith(("- ", "* ")) or (len(stripped) > 3 and stripped[0].isdigit() and stripped[1:3] in {". ", ") "}):
-            bullets.append(stripped.lstrip("-*0123456789.) ").strip()[:140])
-            if len(bullets) >= max_bullets:
-                break
-    return bullets
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip().lower()
+            in_constraint_section = any(tok in heading for tok in CONSTRAINT_HEADINGS)
+            continue
+        m = BULLET_RE.match(stripped)
+        if not m:
+            continue
+        clipped, did_clip = _clip_bullet(m.group(1), 160)
+        if not clipped:
+            continue
+        if clipped.lower() in seen:
+            continue
+        seen.add(clipped.lower())
+        is_normative = bool(NORMATIVE_PATTERN.search(clipped))
+        if in_constraint_section and is_normative:
+            priority = 2
+        elif in_constraint_section or is_normative:
+            priority = 1
+        else:
+            priority = 0
+        candidates.append((priority, idx, clipped, did_clip))
+        idx += 1
+
+    remaining = max(0, max_bullets - len(explicit_bullets))
+    if len(candidates) > remaining:
+        was_truncated = True
+        picked = sorted(candidates, key=lambda c: (-c[0], c[1]))[:remaining]
+        picked.sort(key=lambda c: c[1])
+    else:
+        picked = candidates
+
+    for _prio, _idx, _text, did_clip in picked:
+        if did_clip:
+            was_truncated = True
+
+    selected = [*explicit_bullets, *(c[2] for c in picked)]
+    return selected, was_truncated
 
 
 def compile_branch_briefs(tree: SkillTree) -> List[Tuple[str, str, Path]]:
-    """Compile a domain-adapted `_brief.md` for every multi-skill branch (unless `mode: none`)."""
+    """Compile a domain-adapted `_brief.md` for every multi-skill branch (preserving hand-authored files)."""
     branch_modes = detect_branch_modes(tree)
     written: List[Tuple[str, str, Path]] = []
 
     for bkey, (mode, skills) in sorted(branch_modes.items()):
         branch_dir = ensure_within_roots(tree.root / bkey, tree.allowed_roots, label="branch directory")
         brief_path = ensure_within_roots(branch_dir / BRIEF_FILENAME, tree.allowed_roots, label="branch brief")
+
+        if brief_path.is_file():
+            existing = brief_path.read_text(encoding="utf-8")
+            if not existing.lstrip().startswith(AUTO_BRIEF_MARKER):
+                # Preserve hand-authored branch briefs untouched.
+                continue
+
         heading, direction_bullets = MODE_DIRECTIONS[mode]
         lines: List[str] = [
-            f"<!-- arborflow:branch-brief mode={mode} (auto-generated by `arborflow sync`) -->",
+            f"{AUTO_BRIEF_MARKER} mode={mode} (auto-generated by `arborflow sync`; remove this comment to preserve manual edits) -->",
             f"# Branch Brief — `{bkey}` (`{mode}`)",
+            "",
+            "> **Pointer map only — not a complete substitute for full skills.** Read `_always.md` rules below in full, and open the relevant `SKILL.md` files (in parallel) when implementing detailed checklists.",
             "",
             f"## {heading}",
         ]
@@ -189,9 +280,12 @@ def compile_branch_briefs(tree: SkillTree) -> List[Tuple[str, str, Path]]:
         lines.append("## Branch Skills Overview")
         for skill in skills:
             resolved_skill = ensure_within_roots(skill.path, tree.allowed_roots, label="skill")
+            bullets, was_truncated = _extract_key_bullets(resolved_skill, max_bullets=4)
             lines.append(f"### `{skill.skill_id}` — {skill.description}")
-            for bullet in _extract_key_bullets(resolved_skill, max_bullets=3):
+            for bullet in bullets:
                 lines.append(f"- {bullet}")
+            if was_truncated:
+                lines.append(f"- *More details/constraints omitted — read `{skill.skill_id}/SKILL.md`.*")
             lines.append("")
 
         atomic_write_text(brief_path, "\n".join(lines).rstrip("\n") + "\n")
@@ -200,82 +294,189 @@ def compile_branch_briefs(tree: SkillTree) -> List[Tuple[str, str, Path]]:
     return written
 
 
-def build_router_markdown(tree: SkillTree, project_root: Path, inline_always: bool = True) -> str:
-    """Build a minimal, high-signal routing table pointing into the skill tree."""
+def build_router_markdown(
+    tree: SkillTree,
+    project_root: Path,
+    inline_always: bool = True,
+    router_mode: str = "full",
+    router_budget: Optional[int] = None,
+) -> str:
+    """Build a minimal, high-signal routing table pointing into the skill tree.
+
+    Modes:
+      - ``full`` (default): always-on rules, branch briefs, `.flow` workflows, and all leaf skills.
+      - ``branches``: always-on rules, branch briefs, `.flow` workflows, and only unbriefed standalone skills.
+      - ``hybrid``: always-on rules, branch briefs, and `.flow` workflows only (leaves leaf skill indexing to native loaders).
+    """
+    mode = router_mode.strip().lower()
+    if mode not in VALID_ROUTER_MODES:
+        raise ValueError(f"Unknown router mode '{router_mode}'. Use {', '.join(VALID_ROUTER_MODES)}.")
+    if router_budget is not None and router_budget < 0:
+        raise ValueError("router_budget must be >= 0 (or None).")
+    budget = None if router_budget in (None, 0) else router_budget
+
     try:
         rel_skills = tree.root.resolve().relative_to(project_root.resolve()).as_posix()
     except ValueError:
         rel_skills = tree.root.as_posix()
 
     branch_modes = detect_branch_modes(tree)
-
-    lines: List[str] = [
-        START_MARKER,
-        "## ArborFlow Skill Tree",
-        "",
-        f"Skills root: `{rel_skills}/` — **Do not load all skills upfront.** Read only the branch `_brief.md` or `.flow` matching the user's task.",
-        "",
-    ]
-
-    # Permanent rules section — inlined by default so agents NEVER forget to read them
+    briefed_skill_ids = {s.skill_id for _bmode, bskills in branch_modes.values() for s in bskills}
     global_rules = [r for r in tree.rules if r.scope == "global"]
-    if global_rules:
-        lines.append("### Always-On Rules (Apply to Every Task)")
-        for rule in global_rules:
-            if inline_always and (rule.path.is_symlink() or rule.path.exists()):
-                resolved_rule = ensure_within_roots(rule.path, tree.allowed_roots, label="global rule")
-                if resolved_rule.is_file():
-                    body = resolved_rule.read_text(encoding="utf-8").strip()
-                    lines.append(f"<!-- source: {rel_skills}/{rule.rule_id} -->")
-                    lines.append(body)
-                    lines.append("")
-            else:
-                lines.append(f"- `{rel_skills}/{rule.rule_id}`")
-        if not inline_always:
+
+    def _render_router(
+        effective_mode: str,
+        compact_skills: bool = False,
+        compact_flows: bool = False,
+        budget_note: Optional[str] = None,
+    ) -> str:
+        lines: List[str] = [
+            START_MARKER,
+            "## ArborFlow Skill Tree",
+            "",
+        ]
+        if effective_mode == "hybrid":
+            lines.append(
+                f"Skills root: `{rel_skills}/` — **Hybrid mode:** native host skill discovery lists individual skills. "
+                "Use the always-on rules, branch briefs, and workflows below."
+            )
+        else:
+            lines.append(
+                f"Skills root: `{rel_skills}/` — **Do not load all skills upfront.** "
+                "Read only the branch `_brief.md` or `.flow` matching the user's task."
+            )
+        lines.append("")
+
+        # Permanent rules section — NEVER dropped during budget compaction
+        if global_rules:
+            lines.append("### Always-On Rules (Apply to Every Task)")
+            for rule in global_rules:
+                if inline_always and (rule.path.is_symlink() or rule.path.exists()):
+                    resolved_rule = ensure_within_roots(rule.path, tree.allowed_roots, label="global rule")
+                    if resolved_rule.is_file():
+                        body = resolved_rule.read_text(encoding="utf-8").strip()
+                        lines.append(f"<!-- source: {rel_skills}/{rule.rule_id} -->")
+                        lines.append(body)
+                        lines.append("")
+                else:
+                    lines.append(f"- `{rel_skills}/{rule.rule_id}`")
+            if not inline_always:
+                lines.append("")
+
+        # Domain-adapted branch briefs (1-read holistic direction + branch rules)
+        if branch_modes:
+            lines.append("### Branch Briefs (Read First for Global Direction)")
+            for bkey, (bmode, bskills) in sorted(branch_modes.items()):
+                lines.append(f"- `{rel_skills}/{bkey}/{BRIEF_FILENAME}` (`{bmode}`, {len(bskills)} skills)")
             lines.append("")
 
-    # Domain-adapted branch briefs (1-read holistic direction + branch rules)
-    if branch_modes:
-        lines.append("### Branch Briefs (Read First for Global Direction)")
-        for bkey, (mode, _skills) in sorted(branch_modes.items()):
-            lines.append(f"- `{rel_skills}/{bkey}/{BRIEF_FILENAME}` (`{mode}`)")
-        lines.append("")
+        # Executable workflows section
+        if tree.flows:
+            lines.append("### Executable 0-Token Workflows (`.flow`)")
+            for fid, flow in sorted(tree.flows.items()):
+                if compact_flows:
+                    lines.append(f"- `{rel_skills}/{fid}.flow`")
+                else:
+                    lines.append(f"- `{rel_skills}/{fid}.flow` — {flow.description}")
+            lines.append("")
 
-    # Executable workflows section
-    if tree.flows:
-        lines.append("### Executable 0-Token Workflows (`.flow`)")
-        for fid, flow in sorted(tree.flows.items()):
-            lines.append(f"- `{rel_skills}/{fid}.flow` — {flow.description}")
-        lines.append("")
+        if effective_mode == "full" and tree.skills:
+            lines.append("### Skill Branches")
+            branches: Dict[str, List[str]] = {}
+            for sid, skill in sorted(tree.skills.items()):
+                parts = sid.split("/")
+                branch = parts[0] if len(parts) > 1 else "(root)"
+                entry = f"`{sid}`" if compact_skills else f"`{sid}` ({skill.description[:72]})"
+                branches.setdefault(branch, []).append(entry)
 
-    # Compact branch index (grouped by top-level folder so AGENTS.md stays tiny even with 100+ skills)
-    if tree.skills:
-        lines.append("### Skill Branches")
-        branches: Dict[str, List[str]] = {}
-        for sid, skill in sorted(tree.skills.items()):
-            parts = sid.split("/")
-            branch = parts[0] if len(parts) > 1 else "(root)"
-            branches.setdefault(branch, []).append(f"`{sid}` ({skill.description[:72]})")
+            for branch, items in sorted(branches.items()):
+                lines.append(f"- **{branch}/**")
+                for item in items:
+                    lines.append(f"  - {item}")
+            lines.append("")
+        elif effective_mode == "branches" and tree.skills:
+            standalone = [
+                (sid, skill) for sid, skill in sorted(tree.skills.items()) if sid not in briefed_skill_ids
+            ]
+            if standalone:
+                lines.append("### Standalone Skills")
+                for sid, skill in standalone:
+                    entry = f"`{sid}`" if compact_skills else f"`{sid}` ({skill.description[:72]})"
+                    lines.append(f"- {entry}")
+                lines.append("")
 
-        for branch, items in sorted(branches.items()):
-            lines.append(f"- **{branch}/**")
-            for item in items:
-                lines.append(f"  - {item}")
-        lines.append("")
+        if effective_mode == "hybrid":
+            lines.append(
+                "> **Hybrid mode:** Leaf `SKILL.md` listing is delegated to the host's native catalog to avoid double-indexing. "
+                "Start with a branch's `_brief.md` for global direction and `_always.md` rules; if deeper `SKILL.md` files are needed, read them **in parallel in a single tool turn**. "
+                "Follow `.flow` files as your step checklist during interactive sessions (do not spawn nested `arborflow run` subprocesses unless the user explicitly asks to execute the CLI runner)."
+            )
+        else:
+            lines.append(
+                "> Start with a branch's `_brief.md` for global direction; if deeper `SKILL.md` files are needed, read them **in parallel in a single tool turn**. "
+                "Follow `.flow` files as your step checklist during interactive sessions (do not spawn nested `arborflow run` subprocesses unless the user explicitly asks to execute the CLI runner)."
+            )
+        if budget_note:
+            lines.append(budget_note)
+        lines.append(END_MARKER)
+        return "\n".join(lines) + "\n"
 
-    lines.append(
-        "> Start with a branch's `_brief.md` for global direction; if deeper `SKILL.md` files are needed, read them **in parallel in a single tool turn**. "
-        "Follow `.flow` files as your step checklist during interactive sessions (do not spawn nested `arborflow run` subprocesses unless the user explicitly asks to execute the CLI runner)."
+    if mode == "full":
+        candidates: List[Tuple[str, bool, bool, str]] = [
+            ("full", False, False, ""),
+            ("full", True, False, "mode=full->ids_only"),
+            ("branches", True, False, "mode=full->branches"),
+            ("hybrid", True, True, "mode=full->hybrid"),
+        ]
+    elif mode == "branches":
+        candidates = [
+            ("branches", False, False, ""),
+            ("branches", True, False, "mode=branches->ids_only"),
+            ("hybrid", True, True, "mode=branches->hybrid"),
+        ]
+    else:
+        candidates = [
+            ("hybrid", True, False, ""),
+            ("hybrid", True, True, "mode=hybrid->compact_flows"),
+        ]
+
+    rendered = ""
+    for idx, (eff_mode, c_skills, c_flows, reason) in enumerate(candidates):
+        note = f"<!-- arborflow:budget-compacted target={budget} {reason} -->" if (budget is not None and idx > 0) else None
+        rendered = _render_router(eff_mode, compact_skills=c_skills, compact_flows=c_flows, budget_note=note)
+        if budget is None or estimate_tokens(rendered) <= budget:
+            return rendered
+
+    est = estimate_tokens(rendered)
+    final_reason = candidates[-1][3] or f"mode={mode}"
+    note = (
+        f"<!-- arborflow:budget-compacted target={budget} actual={est} "
+        f"{final_reason} always_on_preserved=true -->"
     )
-    lines.append(END_MARKER)
-    return "\n".join(lines) + "\n"
+    return _render_router(
+        candidates[-1][0],
+        compact_skills=candidates[-1][1],
+        compact_flows=candidates[-1][2],
+        budget_note=note,
+    )
 
 
-def compute_token_report(tree: SkillTree, project_root: Path) -> TokenReport:
+def compute_token_report(
+    tree: SkillTree,
+    project_root: Path,
+    router_mode: str = "full",
+    router_budget: Optional[int] = None,
+) -> TokenReport:
     flat_tokens = tree.total_skill_tokens() + sum(r.tokens for r in tree.rules) + sum(
         f.tokens for f in tree.flows.values()
     )
-    router_md = build_router_markdown(tree, project_root, inline_always=True)
+    router_md = build_router_markdown(
+        tree,
+        project_root,
+        inline_always=True,
+        router_mode=router_mode,
+        router_budget=router_budget,
+    )
     router_tokens = estimate_tokens(router_md)
     saved = max(0, flat_tokens - router_tokens)
     pct = (saved / flat_tokens * 100.0) if flat_tokens > 0 else 0.0
@@ -322,6 +523,8 @@ def sync_targets(
     project_root: Path,
     targets: Sequence[str] = ("agents", "claude", "cursor"),
     compile_briefs: bool = True,
+    router_mode: str = "full",
+    router_budget: Optional[int] = None,
 ) -> List[Path]:
     """Write or update managed ArborFlow routing blocks and domain-adapted `_brief.md` digests."""
     resolved_project = project_root.resolve()
@@ -330,7 +533,12 @@ def sync_targets(
         for _bkey, _mode, brief_path in compile_branch_briefs(tree):
             written.append(brief_path)
 
-    block = build_router_markdown(tree, resolved_project)
+    block = build_router_markdown(
+        tree,
+        resolved_project,
+        router_mode=router_mode,
+        router_budget=router_budget,
+    )
 
     for target in targets:
         key = target.strip().lower()

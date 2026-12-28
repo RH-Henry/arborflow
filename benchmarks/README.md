@@ -26,7 +26,8 @@ Every submission must strictly separate **`measured`** metrics (real API JSON co
 | **`7a0a015`** | 29 passed | Helium Medium v3 (24 runs, incl. 3D S4 double-blind) |
 | **`1451a6d`** | 29 passed | GPT-6 Luna v3 initial (24 runs, incl. 3D S4 double-blind PNGs) |
 | **`4964a75`** | 29 passed | GPT-6 Luna v3.1 (78 CI95 + 18 ref runs) & Terra v3.1 (48 CI95 runs) |
-| **Hardening release (latest `main`)** | **36 passed** | Unit & regression tests only — **no retroactive live LLM benchmark claimed** |
+| **`5e1b5c6`** | 36 passed | Security & reliability hardening (unit & regression tests only — no retroactive live LLM run) |
+| **Hybrid router release (latest `main`)** | **40 passed** | Unit & regression tests only (`--router-mode`, `--router-budget`, normative briefs) — **no retroactive live LLM benchmark claimed** |
 
 ---
 
@@ -34,7 +35,7 @@ Every submission must strictly separate **`measured`** metrics (real API JSON co
 
 Community benchmarks on new models, CLIs, and native skill-loading baselines are **very welcome**!
 
-1. **Read the protocol**: follow [`PROTOCOL.md`](PROTOCOL.md) (supports both **2-arm** `ArborFlow vs Flat` and **3-arm** `ArborFlow vs Flat vs Native Lazy Skills`).
+1. **Read the protocol**: follow [`PROTOCOL.md`](PROTOCOL.md) (supports **2-arm** `ArborFlow vs Flat` and **3-arm** `Native vs ArborFlow Full vs Hybrid`).
 2. **Create your model folder**: add your report under:
    ```text
    benchmarks/<model-slug>/<benchmark-name>.md

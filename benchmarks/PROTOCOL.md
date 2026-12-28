@@ -17,9 +17,10 @@ This protocol defines how to run reproducible, fair benchmarks of **ArborFlow** 
 
 Build a 35-skill, 6-domain repo (`3d/blender` [5], `backend/api` [6], `frontend/react` [6], `devops/cloud` [6], `data/sql` [6], `docs/writing` [6]) with 2 `always-on/` rules, 6 `_always.md` branch rules, and 3 `.flow` workflows (`arborflow check` = 0 errors, 0 warnings):
 
-- **Arm A — ArborFlow**: compiled via `arborflow sync` (compact `AGENTS.md` / `CLAUDE.md` router + domain-adapted `_brief.md` + `.flow` workflows).
+- **Arm A / F — ArborFlow Full**: compiled via `arborflow sync --router-mode full` (compact `AGENTS.md` / `CLAUDE.md` router + domain-adapted `_brief.md` + inherited `_always.md` + `.flow` workflows).
 - **Arm B — Flat `AGENTS.md` / `CLAUDE.md`**: all 35 skills + 8 rules concatenated verbatim into a single root instruction file (no `skills/` folder).
-- **Arm C — Native Lazy Skill Loading *(recommended new baseline)***: place the exact same 35 skills as flat native skills in the platform's built-in skill directory (e.g., `.claude/skills/`, `.codex/skills/`, `.cursor/rules/`, or Antigravity `<skills>`) with global rules in root `AGENTS.md` — **no `_brief.md`, no hierarchical branch `_always.md` inheritance, no `.flow` 0-token orchestration**.
+- **Arm C / N — Native Lazy Skill Loading *(recommended baseline)***: place the exact same 35 skills as flat native skills in the platform's built-in skill directory (e.g., `.claude/skills/`, `.agents/skills/`, `.cursor/rules/`, or Antigravity `<skills>`) with global rules in root `AGENTS.md` — **no `_brief.md`, no hierarchical branch `_always.md` inheritance, no `.flow` 0-token orchestration**.
+- **Arm H — Hybrid *(recommended for native-catalog hosts like Codex ≥ 0.176)***: keep the exact same 35 skills in the platform's native skill catalog **plus** `arborflow sync --router-mode hybrid` — zero double-indexing of leaf `SKILL.md` files, retaining `always-on/` rules, domain-adapted `_brief.md` + inherited `_always.md` rules, and `.flow` 0-token orchestration.
 
 ---
 
